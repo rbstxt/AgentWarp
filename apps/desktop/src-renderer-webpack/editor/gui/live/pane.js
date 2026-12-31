@@ -115,6 +115,7 @@ export default ({getLocale, onUndo}) => {
       wrapper.classList.add('aw-pane');
       wrapper.classList.toggle('aw-t3', tab === 't3');
     }
+    document.body.classList.toggle('aw-t3-open', !!wrapper && tab === 't3');
     let layout = {visible: false};
     if (wrapper && tab === 't3') {
       const rect = host.getBoundingClientRect();

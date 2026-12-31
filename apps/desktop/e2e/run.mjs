@@ -291,6 +291,35 @@ try {
     return refused.text.split('\n')[0];
   });
 
+  await step('a dragged block stays in the code area next to T3, and may leave it next to the sprites', async () => {
+    const top = page.locator('.blocklyWorkspace .blocklyBlockCanvas > .blocklyDraggable', {hasText: 'by hand'}).first();
+    const start = await top.boundingBox();
+    const area = await box('.injectionDiv');
+    const [x, y] = [start.x + 12, start.y + 28];
+    const clip = () => page.evaluate(() => getComputedStyle(document.querySelector('[class*="gui_blocks-wrapper"] .injectionDiv')).clipPath);
+    const drag = async (name) => {
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(area.x + area.width - 40, y + 150, {steps: 10});
+      const block = await page.evaluate(() => document.querySelector('.blocklyBlockDragSurface .blocklyDraggable').getBoundingClientRect().right);
+      assert.ok(block > area.x + area.width, 'the block sticks out');
+      await sleep(1500);
+      screenshot(name);
+      const seen = [await clip(), await t3Visible()];
+      await page.mouse.move(x, y, {steps: 10});
+      await page.mouse.up();
+      return seen;
+    };
+    assert.deepEqual(await drag('6-drag-t3'), ['inset(-100vh 0px)', true]);
+    await tab('sprites');
+    await until('the T3 view to hide', async () => !(await t3Visible()));
+    assert.deepEqual(await drag('6-drag-sprites'), ['none', false]);
+    await tab('t3');
+    await until('the T3 view', t3Visible);
+    const end = await top.boundingBox();
+    assert.ok(Math.abs(end.x - start.x) < 3 && Math.abs(end.y - start.y) < 3, JSON.stringify({start, end}));
+  });
+
   await step('the undo button takes back agent edits and leaves the user\'s', async () => {
     const [script] = (await read(sprite)).filter((s) => s.code.includes('by hand'));
     assert.ok((await mcp.tool('edit_scripts', {sprite, edits: [{script: script.id, rev: script.rev, code: script.code.replace('by hand', 'agent again')}]})).ok);

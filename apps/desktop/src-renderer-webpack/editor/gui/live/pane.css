@@ -96,3 +96,10 @@
 :global(.aw-pane.aw-t3 > [class*="target-pane_target-pane"]) {
   display: none;
 }
+
+/* A block being dragged may stick out over the rest of the window, so that it can be dropped on a
+   sprite. T3 Code is a native view that no block can be drawn over: it would cut through the block.
+   With no sprites to drop on, blocks stay inside the code area. The backpack below stays in reach. */
+:global(body.aw-t3-open [class*="gui_blocks-wrapper"] .injectionDiv) {
+  clip-path: inset(-100vh 0);
+}
