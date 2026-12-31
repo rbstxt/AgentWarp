@@ -1,4 +1,6 @@
 /** The tools T3 Code's agents get for the project that is open in AgentWarp. */
+import { readFile } from 'node:fs/promises';
+import { basename, extname, isAbsolute } from 'node:path';
 import { makeId } from '../core/ids.ts';
 import { LiveError, type Call } from './connection.ts';
 import { EditError, planEdits, readBlock, readScripts, type EditRequest, type ScriptText, type Snapshot } from './project-text.ts';
@@ -27,6 +29,34 @@ const image = (dataUrl: string): Content => {
     const [head, data] = dataUrl.split(',');
     return { type: 'image', data, mimeType: head.slice(5).split(';')[0] };
 };
+
+const MAX_FILE = 20e6;
+const FILE = string('Absolute path of the file on this computer');
+
+/** Read an image or sound the agent made. The format comes from the contents, so nothing else gets through. */
+export async function readAsset(path: string, kind: 'image' | 'sound'): Promise<{ name: string; format: string; base64: string; svg?: string }> {
+    if (typeof path !== 'string' || !isAbsolute(path)) throw new LiveError('bad-file', 'file must be an absolute path.');
+    let data: Buffer;
+    try {
+        data = await readFile(path);
+    } catch (error: any) {
+        throw new LiveError('bad-file', `Could not read ${path} (${error.code ?? error.message}).`);
+    }
+    if (data.length > MAX_FILE) throw new LiveError('bad-file', 'The file is larger than 20 MB.');
+    const name = basename(path, extname(path));
+    const base64 = () => data.toString('base64');
+    const starts = (...bytes: number[]) => bytes.every((b, i) => data[i] === b);
+    if (kind === 'sound') {
+        if (data.toString('latin1', 0, 4) === 'RIFF' && data.toString('latin1', 8, 12) === 'WAVE') return { name, format: 'wav', base64: base64() };
+        if (data.toString('latin1', 0, 3) === 'ID3' || (data[0] === 0xff && (data[1] & 0xe0) === 0xe0)) return { name, format: 'mp3', base64: base64() };
+        throw new LiveError('bad-file', 'Sounds have to be WAV or MP3 files. Convert it first (for example with ffmpeg).');
+    }
+    if (starts(0x89, 0x50, 0x4e, 0x47)) return { name, format: 'png', base64: base64() };
+    if (starts(0xff, 0xd8, 0xff)) return { name, format: 'jpg', base64: base64() };
+    const svg = data.toString('utf8');
+    if (/<svg[\s/>]/i.test(svg.slice(0, 5000))) return { name, format: 'svg', base64: '', svg };
+    throw new LiveError('bad-file', 'Images have to be SVG, PNG or JPEG files.');
+}
 
 const show = (s: ScriptText): string => `--- script ${s.id} rev ${s.rev} (${s.blocks} blocks)\n${s.code}`;
 const firstLine = (code: string): string => code.split('\n').find((l) => l.trim() && !l.startsWith('//')) ?? '';
@@ -212,18 +242,54 @@ export function createTools(call: Call): Tool[] {
         },
         {
             name: 'write_costume',
-            description: 'Replace a vector costume with new SVG (pass the rev you read), or add a new one (a new name, no rev). The stage and the costume editor show it at once. Refused if the user changed the costume since you read it. The SVG has to be self-contained: no scripts, no external files.',
+            description: 'Replace a vector costume with new SVG (pass the rev you read), or add a new costume or backdrop (a new name, no rev). Give the SVG itself, or a file: SVG, or PNG/JPEG for a new costume. The stage and the costume editor show it at once. Refused if the user changed the costume since you read it. SVGs have to be self-contained: no scripts, no external files.',
             inputSchema: object({
                 sprite: SPRITE,
-                costume: string('Costume name'),
+                costume: string('Costume name. Default with a file: the file name'),
                 rev: string('Its rev from read_costume; leave out to add a new costume'),
                 svg: string('Complete SVG document'),
-                centerX: number('Rotation center. Default: unchanged, or the middle for a new costume'),
+                file: FILE,
+                centerX: number('Rotation center (SVG only). Default: unchanged, or the middle for a new costume'),
                 centerY: number('Rotation center'),
-            }, ['costume', 'svg']),
-            async run(args) {
+            }),
+            async run({ file, ...args }) {
+                if ((file === undefined) === (args.svg === undefined)) throw new LiveError('bad-costume', 'Give either svg or file.');
+                if (file !== undefined) {
+                    const asset = await readAsset(file, 'image');
+                    args.costume ??= asset.name;
+                    if (asset.svg === undefined) {
+                        if (args.rev) throw new LiveError('bitmap', 'Images can only be added as a new costume. Leave out rev and choose a new name.');
+                        const { sprite, costume } = args;
+                        const added = await call('addBitmap', { sprite, costume, format: asset.format, base64: asset.base64 });
+                        return text(`Applied as edit ${added.edit}. Costume ${added.costume} rev ${added.rev}, shown as ${added.shownAs?.join(' x ')} on the stage`);
+                    }
+                    args.svg = asset.svg;
+                }
+                if (!args.costume) throw new LiveError('bad-costume', 'Give the costume a name.');
                 const result = await call('writeCostume', args);
                 return text(`Applied as edit ${result.edit}. Costume ${result.costume} rev ${result.rev}`);
+            },
+        },
+        {
+            name: 'add_sound',
+            description: 'Add a WAV or MP3 file to a sprite (or the Stage), to use with startSound / playSoundUntilDone and its name.',
+            inputSchema: object({ sprite: SPRITE, file: FILE, name: string('Name in the project. Default: the file name') }, ['file']),
+            async run({ sprite, file, name }) {
+                const asset = await readAsset(file, 'sound');
+                const result = await call('addSound', { sprite, sound: name || asset.name, format: asset.format, base64: asset.base64 });
+                return text(`Applied as edit ${result.edit}. Sound ${result.sound}${result.seconds === null ? '' : ` (${result.seconds} s)`}`);
+            },
+        },
+        {
+            name: 'create_sprite',
+            description: 'Add a new sprite with one costume, from SVG or an SVG/PNG/JPEG file. The user stays on the sprite they are editing.',
+            inputSchema: object({ name: string('Sprite name'), svg: string('Complete SVG document'), file: FILE, x: number('Default 0'), y: number('Default 0') }, ['name']),
+            async run({ name, svg, file, x, y }) {
+                if ((file === undefined) === (svg === undefined)) throw new LiveError('bad-costume', 'Give either svg or file.');
+                const asset = file === undefined ? { svg } : await readAsset(file, 'image');
+                const costume = asset.svg === undefined ? { format: (asset as any).format, base64: (asset as any).base64 } : { svg: asset.svg };
+                const result = await call('createSprite', { name, x, y, ...costume });
+                return text(`Applied as edit ${result.edit}. Sprite ${result.sprite}`);
             },
         },
         {
@@ -237,12 +303,49 @@ export function createTools(call: Call): Tool[] {
             },
         },
         {
+            name: 'inspect',
+            description: 'What the project is doing right now: values of variables and lists, timer, clones, pressed keys, a question it is asking, and script errors. Works while it runs or is paused.',
+            inputSchema: object({ names: { type: 'array', items: { type: 'string' }, description: 'Only these: "score", "Sprite1.hp", "Sprite1.x", "timer", "clones". Lists show up to 100 items. Default: every variable, lists shortened' } }),
+            annotations: readOnly,
+            async run({ names }) {
+                const { session: _, ...result } = await call('inspect', { names });
+                return text(result);
+            },
+        },
+        {
+            name: 'play',
+            description: [
+                'Test the project by using it like a person: keys, mouse, answers and waits in one go, with values recorded over time and screenshots at chosen moments. This is the way to check that your change works.',
+                'Each step is one of: {"wait": 500} (ms), {"until": "score >= 10", "timeout": 5000}, {"key": "space", "hold": 200}, {"keyDown": "right"}, {"keyUp": "right"}, {"click": {"x": 0, "y": 0}} or {"click": {"sprite": "Button"}}, {"move": {"x": 0, "y": 0}}, {"mouseDown": true}, {"mouseUp": true}, {"answer": "text"}, {"screenshot": true}, {"pause": true} (freezes the project there and ends).',
+                'For a drag: move, mouseDown, move, mouseUp. Positions are stage coordinates. At most 20 seconds per call. Keys still held are released at the end.',
+                'It is the user\'s own window: with start the project begins from the top and the timer resets.',
+            ].join('\n'),
+            inputSchema: object({
+                start: { type: 'boolean', description: 'Click the green flag first. Default: continue with what is running' },
+                steps: { type: 'array', items: { type: 'object' }, description: 'What to do, in order' },
+                watch: { type: 'array', items: { type: 'string' }, description: 'Values to record after every step: "score", "Sprite1.x", "Sprite1.costume", "timer", "clones"' },
+                every: number('Also record them every so many ms, to follow a movement'),
+            }),
+            async run(args) {
+                const { session: _, screenshots, timeline, stopped, ...result } = await call('play', args);
+                return [
+                    ...text([
+                        ...(stopped ? [`STOPPED: ${stopped}`] : []),
+                        `result: ${JSON.stringify(result)}`,
+                        'timeline:',
+                        ...timeline.map((t: any) => JSON.stringify(t)),
+                    ].join('\n')),
+                    ...screenshots.flatMap((s: any) => [...text(`screenshot at ${s.ms} ms`), image(s.image)]),
+                ];
+            },
+        },
+        {
             name: 'control',
-            description: 'Click the green flag (start) or the stop button. Starting begins the project from the top and resets the timer, so only do it when the user expects that.',
-            inputSchema: object({ action: { type: 'string', enum: ['start', 'stop'] } }, ['action']),
+            description: 'Click the green flag (start) or the stop button, or pause and resume the project. Starting begins from the top and resets the timer, so only do it when the user expects that.',
+            inputSchema: object({ action: { type: 'string', enum: ['start', 'stop', 'pause', 'resume'] } }, ['action']),
             async run({ action }) {
                 await call('control', { action });
-                return text(action === 'start' ? 'Started.' : 'Stopped.');
+                return text({ start: 'Started.', stop: 'Stopped.', pause: 'Paused.', resume: 'Resumed.' }[action as string]);
             },
         },
         {

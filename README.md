@@ -18,6 +18,8 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
 - **いつもの T3 です**：パソコンで動いている T3 Code の画面を表示するので、会話もモデル選択も画像添付も同じものです。
 - **開いたまま編集されます**：エージェントの変更は、`.sb3` を開き直さずにその場でブロックやコスチュームに反映されます。
   スクロール位置やタイマーは変わらず、実行中のスクリプトも止まりません（変更は次にそのスクリプトが始まるときから有効）。
+- **エージェントが自分で試せます**：キー操作、クリック、ドラッグ、質問への回答をしながら、変数や位置の変化を記録し、
+  ステージの画像も見ます。一時停止して中の値を調べることもできます。音（WAV / MP3）、画像、スプライトの追加もできます。
 - **自分の編集が優先されます**：エージェントが読んだ後に自分が変えたスクリプトは上書きされません。
   「↶ AIの編集」ボタンは、エージェントの変更だけを元に戻します。
 
@@ -40,7 +42,7 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
 - T3 Code の自動接続は、`t3` コマンドと起動中の T3 Code のバージョンが同じときだけ使えます。
 - Linux の AppImage は起動のたびに場所が変わるため、コピーした MCP 設定が次回使えません。`.tar.gz` 版を使うか、
   このリポジトリの `bin/agentwarp mcp` を登録してください。
-- 編集できるコスチュームは SVG です。ビットマップは見るだけです。
+- 描き直せるコスチュームは SVG だけです。PNG と JPEG は、新しいコスチュームとして追加できます。
 
 ### CLI
 
@@ -113,6 +115,9 @@ AgentWarp is a desktop app: TurboWarp's editor with [T3 Code](https://github.com
 - **Edits land in the open project.** An agent's changes to blocks and costumes appear without reopening the
   `.sb3`. Your scroll position and the timer stay, and running scripts keep running; a changed script uses its
   new blocks from its next start.
+- **Agents try out their work.** They press keys, click, drag and answer questions while recording variables and
+  positions, and look at the stage. They can pause the project to inspect it, and add sounds (WAV, MP3), images and
+  sprites.
 - **Your edits win.** A script you changed after the agent read it is never overwritten. The "↶ AI edits"
   button undoes the agent's changes only.
 
@@ -135,7 +140,7 @@ Then ask for things like "fix the block I selected" or "make this backdrop a nig
 - Automatic connection needs the `t3` command and the running T3 Code to be the same version.
 - A Linux AppImage runs from a different place each time, so copied MCP settings stop working. Use the
   `.tar.gz`, or register `bin/agentwarp mcp` from this repository.
-- Costumes can be edited as SVG. Bitmaps are read-only.
+- Only SVG costumes can be redrawn. PNG and JPEG files can be added as new costumes.
 
 ### CLI
 

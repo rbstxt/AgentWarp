@@ -315,6 +315,104 @@ try {
     assert.ok((await mcp.tool('undo_edit')).ok);
     assert.equal(JSON.parse((await mcp.tool('read_costume', {sprite})).content[0].text).rev, rev);
   });
+
+  const json = (result) => {
+    assert.ok(result.ok, result.text);
+    return JSON.parse(result.text);
+  };
+  const timeline = (result) => {
+    assert.ok(result.ok, result.text);
+    assert.doesNotMatch(result.text, /STOPPED/);
+    return result.text.split('\n').filter((l) => l.startsWith('{"ms"')).map((l) => JSON.parse(l));
+  };
+
+  await step('agents add sprites, images and sounds from files, and the user stays where they were', async () => {
+    const image = path.join(temporary, 'button.png');
+    execFileSync('convert', ['-size', '80x60', 'xc:#22aa55', image]);
+    const sound = path.join(temporary, 'beep.wav');
+    const samples = 2205;
+    const wav = Buffer.alloc(44 + (samples * 2));
+    wav.write('RIFF', 0);
+    wav.writeUInt32LE(36 + (samples * 2), 4);
+    wav.write('WAVEfmt ', 8);
+    wav.writeUInt32LE(16, 16);
+    wav.writeUInt16LE(1, 20);
+    wav.writeUInt16LE(1, 22);
+    wav.writeUInt32LE(22050, 24);
+    wav.writeUInt32LE(44100, 28);
+    wav.writeUInt16LE(2, 32);
+    wav.writeUInt16LE(16, 34);
+    wav.write('data', 36);
+    wav.writeUInt32LE(samples * 2, 40);
+    for (let i = 0; i < samples; i++) wav.writeInt16LE(Math.round(Math.sin(i / 8) * 8000), 44 + (i * 2));
+    fs.writeFileSync(sound, wav);
+
+    const place = await canvasPlace();
+    const created = await mcp.tool('create_sprite', {name: 'Button', file: image, x: 120, y: -80});
+    assert.ok(created.ok, created.text);
+    const now = await state();
+    assert.equal(now.editing, sprite);
+    assert.ok(now.targets.some((t) => t.name === 'Button'));
+    await until('the scripts of the first sprite', async () => (await canvasText()).includes('by hand'));
+    assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
+    const added = await mcp.tool('add_sound', {sprite: 'Button', file: sound});
+    assert.match(added.text, /beep \(0\.1 s\)/);
+    const costume = await mcp.tool('write_costume', {sprite: 'Button', costume: 'second', file: image});
+    assert.match(costume.text, /80 x 60/);
+    const broken = path.join(temporary, 'broken.wav');
+    fs.writeFileSync(broken, 'RIFF0000WAVEnothing');
+    const refused = await mcp.tool('add_sound', {sprite: 'Button', file: broken});
+    assert.equal(refused.ok, false, refused.text);
+    return `${added.text} / ${costume.text}`;
+  });
+
+  await step('agents play the project: keys, clicks, a drag, conditions, screenshots', async () => {
+    for (const name of ['clicks', 'jumps']) assert.ok((await mcp.tool('create_variable', {name})).ok);
+    const scripts = await mcp.tool('edit_scripts', {sprite: 'Button', edits: [
+      {code: 'whenFlagClicked(() => {\n  setVariableTo(vars.clicks, 0);\n  setVariableTo(vars.jumps, 0);\n  goToXY(120, -80);\n  forever(() => {\n    ifThen(keyPressed("right arrow"), () => {\n      changeX(2);\n    });\n  });\n});'},
+      {code: 'whenThisSpriteClicked(() => {\n  changeVariableBy(vars.clicks, 1);\n  startSound("beep");\n});'},
+      {code: 'whenKeyPressed("space", () => {\n  changeVariableBy(vars.jumps, 1);\n});'}
+    ]});
+    assert.ok(scripts.ok, scripts.text);
+    const result = await mcp.tool('play', {
+      start: true,
+      watch: ['clicks', 'jumps', 'Button.x'],
+      every: 50,
+      steps: [{click: {sprite: 'Button'}}, {until: 'clicks >= 1'}, {key: 'space'}, {until: 'jumps = 1'}, {key: 'right', hold: 300}, {click: {x: -200, y: 150}}, {screenshot: true}]
+    });
+    const seen = timeline(result);
+    const last = seen.at(-1);
+    assert.equal(last.clicks, 1, 'the click beside the sprite does not count');
+    assert.equal(last.jumps, 1);
+    assert.ok(last['Button.x'] > 125, JSON.stringify(last));
+    const picture = result.content.find((c) => c.type === 'image');
+    fs.writeFileSync(path.join(output, 'play.png'), Buffer.from(picture.data, 'base64'));
+    const {engine} = await state();
+    assert.equal(engine, 'ttw');
+    return `${seen.length} samples, x ${seen[0]['Button.x']} -> ${last['Button.x']}, ${engine}`;
+  });
+
+  await step('paused, the project stands still and can still be looked at', async () => {
+    timeline(await mcp.tool('play', {steps: [{keyDown: 'right'}, {wait: 100}, {pause: true}]}));
+    const one = json(await mcp.tool('inspect', {names: ['Button.x', 'timer']}));
+    assert.equal(one.paused, true);
+    assert.deepEqual(one.keysDown, []);
+    await sleep(500);
+    const two = json(await mcp.tool('inspect', {names: ['Button.x', 'timer']}));
+    assert.deepEqual(two.values, one.values);
+    assert.ok((await mcp.tool('see_stage')).ok);
+    assert.ok((await mcp.tool('control', {action: 'resume'})).ok);
+    await until('the timer', async () => json(await mcp.tool('inspect', {names: ['timer']})).values.timer > one.values.timer);
+  });
+
+  await step('play works while the window is out of sight', async () => {
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].hide());
+    await sleep(500);
+    const seen = timeline(await mcp.tool('play', {start: true, watch: ['jumps'], steps: [{key: 'space'}, {until: 'jumps = 1'}, {screenshot: true}]}));
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].show());
+    assert.equal(seen.at(-1).jumps, 1);
+    assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+  });
 } catch (error) {
   failed = true;
   console.error(error);

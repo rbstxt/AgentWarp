@@ -11,14 +11,17 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 const {app} = require('electron');
+const settings = require('./settings');
 
 const MAX_BODY = 32 * 1024 * 1024;
 const CALL_TIMEOUT = 30000;
-const METHODS = new Set(['state', 'snapshot', 'costume', 'apply', 'writeCostume', 'createVariable', 'undo', 'control', 'stageImage']);
+const METHODS = new Set(['state', 'snapshot', 'costume', 'apply', 'writeCostume', 'createVariable', 'undo', 'control', 'stageImage', 'addBitmap', 'addSound', 'createSprite', 'inspect', 'play']);
 
 const discoveryFile = () => process.env.AGENTWARP_LIVE_FILE || path.join(os.homedir(), '.config', 'agentwarp', 'live.json');
 
 const token = crypto.randomBytes(32).toString('hex');
+/** These need the project to keep drawing, also while its window is behind the agent's. */
+const LIVE_METHODS = new Set(['control', 'stageImage', 'play']);
 /** Editor windows, most recently focused first. */
 const windows = [];
 const pending = new Map();
@@ -44,8 +47,20 @@ const handle = async ({method, params = {}, window: windowId}) => {
       {code: 'project-changed', message: 'The editor window you were working in was closed. Read the state again.'} :
       {code: 'no-window', message: 'No project is open in AgentWarp.'}};
   }
+  if (LIVE_METHODS.has(method)) keepAwake(editor);
   const reply = await callWindow(editor, method, params);
   return {...reply, window: editor.window.id};
+};
+
+/** Chromium stops the frames of covered windows. Keep them coming for a minute after the agent's last look. */
+const awake = new Map();
+const keepAwake = (editor) => {
+  clearTimeout(awake.get(editor));
+  editor.window.webContents.setBackgroundThrottling(false);
+  awake.set(editor, setTimeout(() => {
+    awake.delete(editor);
+    if (!editor.window.isDestroyed()) editor.window.webContents.setBackgroundThrottling(settings.backgroundThrottling);
+  }, 60000));
 };
 
 const isAuthorized = (request) => {

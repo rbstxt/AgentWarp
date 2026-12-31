@@ -1,5 +1,6 @@
 // AgentWarp: connects the live editing core to this editor window, and the pane under the stage.
 import AddonHooks from 'scratch-gui/src/addons/hooks';
+import {isPaused, setPaused} from 'scratch-gui/src/addons/addons/debugger/module.js';
 import sb3 from 'scratch-vm/src/serialization/sb3';
 import {LiveEditor} from './live-core.mjs';
 import installPane from './pane';
@@ -22,6 +23,7 @@ const start = (store) => {
     sb3,
     getBlockly,
     getWorkspace,
+    pauser: {isPaused, setPaused},
     getTitle: () => getGUI().projectTitle,
     onJournal: (count) => pane.setEdits(count)
   });

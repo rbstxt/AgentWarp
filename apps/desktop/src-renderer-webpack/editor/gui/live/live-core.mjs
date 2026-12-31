@@ -109,7 +109,7 @@ const setTopPosition = (block, [x, y]) => {
 
 /** Why this text is not acceptable as a costume, or null. */
 export const svgProblem = (svg) => {
-  if (typeof svg !== 'string' || !/<svg[\s>]/i.test(svg)) return 'not an SVG document';
+  if (typeof svg !== 'string' || !/<svg[\s/>]/i.test(svg)) return 'not an SVG document';
   if (svg.length > 8e6) return 'larger than 8 MB';
   if (/<(script|foreignObject|iframe|embed|object)[\s>/]/i.test(svg)) return 'scripts and embedded documents are not allowed';
   if (/\son[a-z]+\s*=/i.test(svg)) return 'event handlers are not allowed';
@@ -125,7 +125,45 @@ const bytesToBase64 = (bytes) => {
   return btoa(binary);
 };
 
+const base64ToBytes = (base64) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** What the browser calls the keys that have a name. */
+const KEYS = {
+  space: ' ', enter: 'Enter', escape: 'Escape', backspace: 'Backspace', delete: 'Delete', shift: 'Shift', control: 'Control',
+  up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight',
+  'up arrow': 'ArrowUp', 'down arrow': 'ArrowDown', 'left arrow': 'ArrowLeft', 'right arrow': 'ArrowRight'
+};
+const browserKey = (name) => {
+  const text = String(name);
+  if (text.length === 1) return text;
+  const key = KEYS[text.toLowerCase()] || Object.values(KEYS).find((k) => k === text);
+  if (!key) throw new LiveError('bad-step', `There is no key called ${JSON.stringify(name)}. Use one character, or: ${Object.keys(KEYS).join(', ')}`);
+  return key;
+};
+
+const COMPARE = {
+  '=': (a, b) => String(a).toLowerCase() === String(b).toLowerCase() || (a !== '' && b !== '' && Number(a) === Number(b)),
+  '>': (a, b) => Number(a) > Number(b),
+  '<': (a, b) => Number(a) < Number(b),
+  '>=': (a, b) => Number(a) >= Number(b),
+  '<=': (a, b) => Number(a) <= Number(b)
+};
+COMPARE['!='] = (a, b) => !COMPARE['='](a, b);
+const SPRITE_VALUES = {
+  x: (t) => t.x,
+  y: (t) => t.y,
+  direction: (t) => t.direction,
+  size: (t) => t.size,
+  visible: (t) => t.visible,
+  costume: (t) => (t.getCurrentCostume() ? t.getCurrentCostume().name : null)
+};
+const STEPS = ['wait', 'until', 'key', 'keyDown', 'keyUp', 'click', 'move', 'mouseDown', 'mouseUp', 'answer', 'screenshot', 'pause'];
+/** Longest play() in ms. Agents and the server in between give up on a call soon after 30 seconds. */
+const MAX_PLAY = 20000;
+const MAX_SAMPLES = 300;
+const MAX_SCREENSHOTS = 8;
 
 export class LiveEditor {
   /**
@@ -136,6 +174,7 @@ export class LiveEditor {
    * @param {() => object|null} [options.getWorkspace] The main workspace, or null
    * @param {() => string} [options.getTitle] Project title
    * @param {(count: number) => void} [options.onJournal] Called when the number of undoable edits changes
+   * @param {{isPaused: () => boolean, setPaused: (paused: boolean) => void}} [options.pauser] The pause button
    * @param {number} [options.busyTimeout] How long to wait for the human to finish a drag, in ms
    */
   constructor (options) {
@@ -146,11 +185,24 @@ export class LiveEditor {
     this.getTitle = options.getTitle || (() => '');
     this.onJournal = options.onJournal || (() => {});
     this.busyTimeout = options.busyTimeout === undefined ? 8000 : options.busyTimeout;
+    this.pauser = options.pauser || null;
     this.journal = [];
     this.nextEntry = 1;
+    this.question = null;
+    this.problems = [];
+    const {runtime} = this.vm;
+    runtime.on('QUESTION', (question) => { this.question = question; });
+    // First of all listeners: the VM asks its next question from inside this event.
+    runtime.prependListener('ANSWER', () => { this.question = null; });
+    runtime.on('COMPILE_ERROR', (target, error) => {
+      this.problems.push({sprite: target && target.getName ? target.getName() : null, error: String(error)});
+      this.problems = this.problems.slice(-20);
+    });
     this.newSession();
     this.queue = Promise.resolve();
     this.vm.runtime.on('PROJECT_LOADED', () => {
+      this.question = null;
+      this.problems = [];
       this.newSession();
       this._setJournal([]);
     });
@@ -176,6 +228,11 @@ export class LiveEditor {
       writeCostume: () => this.writeCostume(params),
       createVariable: () => this.createVariable(params),
       undo: () => this.undo(params),
+      addBitmap: () => this.addBitmap(params),
+      addSound: () => this.addSound(params),
+      createSprite: () => this.createSprite(params),
+      inspect: () => this.inspect(params),
+      play: () => this.play(params),
       control: () => this.control(params),
       stageImage: () => this.stageImage()
     };
@@ -270,6 +327,7 @@ export class LiveEditor {
       session: this.session,
       title: this.getTitle(),
       running: this._running(),
+      paused: this._paused(),
       engine: vm.ttw && vm.ttw.session ? 'ttw' : 'scratch-vm',
       timer: this._timer(),
       framerate: runtime.frameLoop && runtime.frameLoop.framerate,
@@ -687,6 +745,116 @@ export class LiveEditor {
     return {session: this.session, edit: entry.id, costume: entry.costume.name, rev: entry.afterRev};
   }
 
+  /** Store a file, so that the VM finds it by its hash. */
+  _storeAsset (kind, format, base64) {
+    const {storage} = this.vm.runtime;
+    const bytes = base64ToBytes(base64);
+    return storage.createAsset(storage.AssetType[kind], format, bytes, null, true);
+  }
+
+  /** A PNG or JPEG as an unloaded costume, shown at its own size (half, if it is larger than the stage). */
+  async _bitmapCostume (name, format, base64) {
+    let image;
+    try {
+      image = await createImageBitmap(new Blob([base64ToBytes(base64)]));
+    } catch (e) {
+      throw new LiveError('bad-image', 'This image could not be read.');
+    }
+    const {width, height} = image;
+    image.close();
+    const {stageWidth = 480, stageHeight = 360} = this.vm.runtime;
+    const asset = this._storeAsset('ImageBitmap', format, base64);
+    const bitmapResolution = width > stageWidth || height > stageHeight ? 2 : 1;
+    return {
+      name, asset, assetId: asset.assetId, dataFormat: format, md5: `${asset.assetId}.${format}`,
+      bitmapResolution, rotationCenterX: width / 2, rotationCenterY: height / 2
+    };
+  }
+
+  _journalAsset (entry) {
+    Object.assign(entry, {id: this.nextEntry++, variables: [], ops: []});
+    this._costumesChanged();
+    this._setJournal([...this.journal, entry].slice(-MAX_JOURNAL));
+    return entry.id;
+  }
+
+  async addBitmap (params) {
+    await this._untilIdle();
+    const target = this._target(params);
+    if (target.getCostumes().some((c) => c.name === params.costume)) {
+      throw new LiveError('exists', `${target.getName()} already has a costume called ${JSON.stringify(params.costume)}. Images can only be added, under a new name.`);
+    }
+    const costume = await this._bitmapCostume(params.costume, params.format, params.base64);
+    const {currentCostume} = target;
+    await this.vm.addCostume(costume.md5, costume, target.id);
+    // The VM switches to a new costume; the stage should keep showing what it shows.
+    target.setCostume(currentCostume);
+    const edit = this._journalAsset({kind: 'costume', label: `Added costume ${costume.name}`, before: null, costume, targetId: target.id, afterRev: costume.assetId});
+    return {session: this.session, edit, costume: costume.name, rev: costume.assetId, shownAs: costume.size};
+  }
+
+  async addSound (params) {
+    await this._untilIdle();
+    const target = this._target(params);
+    if (target.getSounds().some((s) => s.name === params.sound)) {
+      throw new LiveError('exists', `${target.getName()} already has a sound called ${JSON.stringify(params.sound)}.`);
+    }
+    const {audioEngine} = this.vm.runtime;
+    if (audioEngine) {
+      // The VM would quietly put a default sound in place of one that does not decode.
+      try {
+        await audioEngine.audioContext.decodeAudioData(base64ToBytes(params.base64).buffer);
+      } catch (e) {
+        throw new LiveError('bad-sound', 'This sound file could not be decoded. Use a WAV or MP3 file.');
+      }
+    }
+    const asset = this._storeAsset('Sound', params.format, params.base64);
+    const sound = {name: params.sound, asset, assetId: asset.assetId, dataFormat: params.format, format: '', md5: `${asset.assetId}.${params.format}`};
+    await this.vm.addSound(sound, target.id);
+    const edit = this._journalAsset({kind: 'sound', label: `Added sound ${sound.name}`, sound, targetId: target.id, afterRev: sound.assetId});
+    return {session: this.session, edit, sound: sound.name, seconds: sound.rate ? Math.round((sound.sampleCount / sound.rate) * 1000) / 1000 : null};
+  }
+
+  async createSprite (params) {
+    const name = params.name;
+    if (!name || typeof name !== 'string') throw new LiveError('bad-sprite', 'A sprite needs a name.');
+    let costume;
+    if (params.svg !== undefined) {
+      const problem = svgProblem(params.svg);
+      if (problem) throw new LiveError('bad-svg', `This SVG cannot be used as a costume: ${problem}.`);
+    }
+    await this._untilIdle();
+    if (/^(stage|ステージ|_\w+_)$/i.test(name) || this._originals().some((t) => t.getName() === name)) throw new LiveError('exists', `The name ${JSON.stringify(name)} is already in use.`);
+    if (params.svg === undefined) {
+      costume = await this._bitmapCostume(name, params.format, params.base64);
+    } else {
+      const asset = this._makeAsset(params.svg);
+      costume = {name, assetId: asset.assetId, dataFormat: 'svg', md5: `${asset.assetId}.svg`, bitmapResolution: 1};
+    }
+    const {asset: _, md5, ...rest} = costume;
+    const editing = this.vm.editingTarget;
+    const before = new Set(this.vm.runtime.targets);
+    await this.vm.addSprite(JSON.stringify({
+      isStage: false, name, variables: {}, lists: {}, broadcasts: {}, blocks: {}, comments: {},
+      currentCostume: 0, costumes: [{...rest, md5ext: md5}], sounds: [], volume: 100, visible: true,
+      x: Number(params.x) || 0, y: Number(params.y) || 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'
+    }));
+    const target = this.vm.runtime.targets.find((t) => !before.has(t));
+    // The VM opens the new sprite. Bring the user back to the one they were editing.
+    if (editing && this.vm.editingTarget !== editing) this.vm.setEditingTarget(editing.id);
+    const edit = this._journalAsset({kind: 'sprite', label: `Added sprite ${name}`, targetId: target.id, afterRev: this._spriteRev(target)});
+    return {session: this.session, edit, sprite: target.getName()};
+  }
+
+  /** Changes when anything in a sprite is made, renamed or edited (not when it moves). */
+  _spriteRev (target) {
+    return hash(canonical([
+      target.getName(), this._serialized(target),
+      Object.values(target.variables).map((v) => [v.name, v.type]),
+      target.getCostumes().map((c) => [c.name, c.assetId]), target.getSounds().map((s) => [s.name, s.assetId])
+    ]));
+  }
+
   // ---- Undo (agent edits only) ----
 
   async undo (params = {}) {
@@ -708,6 +876,15 @@ export class LiveEditor {
         target.deleteCostume(index);
       }
       this._costumesChanged();
+    } else if (entry.kind === 'sound') {
+      const index = target.getSounds().indexOf(entry.sound);
+      if (index === -1 || entry.sound.assetId !== entry.afterRev) refuse();
+      target.deleteSound(index);
+      this._costumesChanged();
+    } else if (entry.kind === 'sprite') {
+      if (this._spriteRev(target) !== entry.afterRev) refuse();
+      this.vm.deleteSprite(target.id);
+      this.vm.runtime.emitProjectChanged();
     } else {
       const now = this._serialized(target);
       const ops = entry.ops.map((op) => {
@@ -733,11 +910,266 @@ export class LiveEditor {
 
   // ---- Running ----
 
+  _paused () {
+    return !!(this.pauser && this.pauser.isPaused());
+  }
+
   control ({action}) {
-    if (action === 'start') this.vm.greenFlag();
-    else if (action === 'stop') this.vm.stopAll();
-    else throw new LiveError('bad-action', 'action must be "start" or "stop"');
+    if (action === 'start') {
+      if (this._paused()) this.pauser.setPaused(false);
+      this.vm.greenFlag();
+    } else if (action === 'stop') {
+      this.vm.stopAll();
+    } else if (action === 'pause' || action === 'resume') {
+      if (!this.pauser) throw new LiveError('no-pause', 'Pausing is not available.');
+      this.pauser.setPaused(action === 'pause');
+    } else {
+      throw new LiveError('bad-action', 'action must be "start", "stop", "pause" or "resume"');
+    }
     return {session: this.session, action};
+  }
+
+  /** A getter for something with a value: "score", "Sprite1.score", "Sprite1.x", "timer", "clones". */
+  _lookup (name) {
+    const targets = this._originals();
+    const variable = (target, key) => {
+      const found = Object.values(target.variables).filter((v) => v.name === key && v.type !== 'broadcast_msg');
+      return found.find((v) => v.type === '') || found[0];
+    };
+    const read = (found) => () => (Array.isArray(found.value) ? found.value.slice(0, 100) : found.value);
+    if (name === 'timer') return () => this._timer();
+    if (name === 'clones') return () => this.vm.runtime._cloneCounter;
+    const stage = targets.find((t) => t.isStage);
+    const global = variable(stage, name);
+    if (global) return read(global);
+    // Names can contain dots themselves.
+    for (const target of targets) {
+      const prefix = `${target.isStage ? 'Stage' : target.getName()}.`;
+      if (!name.startsWith(prefix)) continue;
+      const key = name.slice(prefix.length);
+      const own = variable(target, key);
+      if (own) return read(own);
+      if (has(SPRITE_VALUES, key)) return () => SPRITE_VALUES[key](target);
+    }
+    const local = targets.filter((t) => variable(t, name));
+    if (local.length === 1) return read(variable(local[0], name));
+    throw new LiveError('no-value', local.length ?
+      `Several sprites have a variable called ${JSON.stringify(name)}. Say which: ${local.map((t) => `${t.getName()}.${name}`).join(', ')}` :
+      `Nothing is called ${JSON.stringify(name)}. Use a variable or list name, "Sprite.variable", "Sprite.x" (${Object.keys(SPRITE_VALUES).join(', ')}), "timer" or "clones".`);
+  }
+
+  /** What the project is doing right now, beyond its code: values, input, questions and errors. */
+  inspect ({names} = {}) {
+    const {vm} = this;
+    const {runtime} = vm;
+    const values = {};
+    if (names) {
+      for (const name of names) values[name] = this._lookup(name)();
+    } else {
+      for (const target of this._originals()) {
+        for (const v of Object.values(target.variables)) {
+          if (v.type === 'broadcast_msg') continue;
+          const name = target.isStage ? v.name : `${target.getName()}.${v.name}`;
+          const {value} = v;
+          values[name] = Array.isArray(value) ? {length: value.length, first: value.slice(0, 10)} : value;
+        }
+      }
+    }
+    return {
+      session: this.session,
+      running: this._running(),
+      paused: this._paused(),
+      timer: this._timer(),
+      clones: runtime._cloneCounter,
+      question: this.question,
+      mouse: {x: runtime.ioDevices.mouse.getScratchX(), y: runtime.ioDevices.mouse.getScratchY(), down: runtime.ioDevices.mouse.getIsDown()},
+      keysDown: [...runtime.ioDevices.keyboard._keysPressed],
+      values,
+      problems: [
+        ...this.problems,
+        ...(vm.ttw && vm.ttw.blocked && vm.ttw.blockMessage ? [{note: vm.ttw.blockMessage}] : [])
+      ]
+    };
+  }
+
+  _postMouse (x, y, isDown) {
+    const {runtime, renderer} = this.vm;
+    const width = runtime.stageWidth || 480;
+    const height = runtime.stageHeight || 360;
+    if (![x, y].every((n) => Number.isFinite(n)) || Math.abs(x) > width / 2 || Math.abs(y) > height / 2) {
+      throw new LiveError('bad-step', `The mouse can only go from (${-width / 2}, ${-height / 2}) to (${width / 2}, ${height / 2}).`);
+    }
+    // The same data as a real mouse event over the stage, whatever size it is shown in.
+    const canvas = renderer && renderer.canvas;
+    const canvasWidth = (canvas && canvas.clientWidth) || width;
+    const canvasHeight = (canvas && canvas.clientHeight) || height;
+    const inside = (value, max) => Math.max(0.01, Math.min(value, max - 0.01));
+    this.vm.postIOData('mouse', {
+      x: inside(((x / width) + 0.5) * canvasWidth, canvasWidth),
+      y: inside((0.5 - (y / height)) * canvasHeight, canvasHeight),
+      canvasWidth,
+      canvasHeight,
+      ...(isDown === undefined ? {} : {isDown})
+    });
+  }
+
+  /** Where a step points: {x, y}, or {sprite} for the middle of a sprite. */
+  _point (value) {
+    if (value && value.sprite) {
+      const target = this._target({sprite: value.sprite});
+      return [target.x, target.y];
+    }
+    if (!value || typeof value !== 'object') throw new LiveError('bad-step', 'Give a place on the stage: {"x": 0, "y": 0} or {"sprite": "Name"}.');
+    return [Number(value.x), Number(value.y)];
+  }
+
+  /**
+   * Use the project like a person: a list of key presses, clicks and waits, with values recorded on the way.
+   * Everything pressed is released at the end, also when a step fails.
+   */
+  async play ({start, steps = [], watch = [], every}) {
+    const {vm, session} = this;
+    const {runtime} = vm;
+    if (!Array.isArray(steps) || steps.length > 100) throw new LiveError('bad-step', 'steps must be a list of at most 100 steps.');
+    // Everything is checked before anything is pressed.
+    const values = watch.map((name) => [name, this._lookup(name)]);
+    const plan = steps.map((step, i) => {
+      const kinds = step && typeof step === 'object' ? STEPS.filter((k) => has(step, k)) : [];
+      if (kinds.length !== 1) throw new LiveError('bad-step', `Step ${i + 1} needs exactly one of: ${STEPS.join(', ')}`);
+      const [kind] = kinds;
+      const value = step[kind];
+      if (kind === 'key' || kind === 'keyDown' || kind === 'keyUp') return {kind, step, key: browserKey(value)};
+      if (kind === 'until') {
+        const match = /^\s*(.+?)\s*(>=|<=|!=|=|>|<)=?\s*(.*?)\s*$/.exec(String(value));
+        if (!match) throw new LiveError('bad-step', `Step ${i + 1}: write a condition like "score >= 10".`);
+        const get = this._lookup(match[1]);
+        const expected = match[3].replace(/^"(.*)"$/, '$1');
+        return {kind, step, isMet: () => COMPARE[match[2]](get(), expected)};
+      }
+      if (kind === 'wait' && !(Number(value) >= 0)) throw new LiveError('bad-step', `Step ${i + 1}: wait takes milliseconds.`);
+      if (kind === 'pause' && !this.pauser) throw new LiveError('no-pause', 'Pausing is not available.');
+      return {kind, step, value};
+    });
+    if (plan.filter((p) => p.kind === 'screenshot').length > MAX_SCREENSHOTS) throw new LiveError('bad-step', `At most ${MAX_SCREENSHOTS} screenshots at a time.`);
+    if (this._paused() && !start) throw new LiveError('paused', 'The project is paused. Resume it first (control).');
+
+    let frames = 0;
+    const onFrame = () => { frames++; };
+    runtime.on('AFTER_EXECUTE', onFrame);
+    const keysDown = new Set();
+    let mouse = null;
+    let begin = Date.now();
+    const end = begin + MAX_PLAY;
+    const timeline = [];
+    const screenshots = [];
+    let stopped = null;
+    let lastSample = 0;
+
+    const record = (did) => {
+      lastSample = Date.now();
+      if (timeline.length >= MAX_SAMPLES) return;
+      timeline.push({ms: lastSample - begin, frame: frames, ...(did ? {did} : {}), ...Object.fromEntries(values.map(([name, get]) => [name, get()]))});
+    };
+    const guard = () => {
+      if (this.session !== session) throw new LiveError('project-changed', 'Another project was opened while this was running.');
+      if (Date.now() > end) throw new LiveError('too-long', `This took longer than ${MAX_PLAY / 1000} seconds. Split it into several calls.`);
+    };
+    /** Wait until `done`, or `ms` at most, taking samples. */
+    const pass = async (ms, done = () => false) => {
+      const until = Date.now() + ms;
+      for (;;) {
+        if (done()) return true;
+        const left = until - Date.now();
+        if (left <= 0) return false;
+        guard();
+        await wait(Math.min(left, 8));
+        if (every && Date.now() - lastSample >= every) record();
+      }
+    };
+    /** Scripts only see input when a frame runs, so hold it for at least two. */
+    const hold = async (ms) => {
+      const from = frames;
+      await pass(ms);
+      await pass(1000, () => frames >= from + 2);
+    };
+    const post = (key, isDown) => {
+      vm.postIOData('keyboard', {key, isDown});
+      if (isDown) keysDown.add(key);
+      else keysDown.delete(key);
+    };
+    const point = (place, isDown) => {
+      if (place) mouse = {...mouse, at: this._point(place)};
+      if (!mouse || !mouse.at) throw new LiveError('bad-step', 'Move the mouse somewhere first.');
+      this._postMouse(...mouse.at, isDown);
+      if (isDown !== undefined) mouse.down = isDown;
+    };
+
+    try {
+      if (start) {
+        this.control({action: 'start'});
+        // ttw may have to compile the project first.
+        await pass(8000, () => !(vm.ttw && vm.ttw.pending) && this._running());
+        begin = Date.now();
+        frames = 0;
+        record('green flag');
+      } else {
+        record();
+      }
+      for (const {kind, step, key, value, isMet} of plan) {
+        guard();
+        if (kind === 'wait') {
+          await pass(Number(value));
+        } else if (kind === 'until') {
+          if (!await pass(Number(step.timeout) || 5000, isMet)) stopped = `"${step.until}" did not become true in time; the steps after it were not run`;
+        } else if (kind === 'key') {
+          post(key, true);
+          await hold(Number(step.hold) || 50);
+          post(key, false);
+        } else if (kind === 'keyDown' || kind === 'keyUp') {
+          post(key, kind === 'keyDown');
+          await hold(0);
+        } else if (kind === 'click') {
+          point(value);
+          await hold(0);
+          point(null, true);
+          await hold(Number(step.hold) || 50);
+          point(null, false);
+          await hold(0);
+        } else if (kind === 'move') {
+          point(value);
+          await hold(0);
+        } else if (kind === 'mouseDown' || kind === 'mouseUp') {
+          point(value === true ? null : value, kind === 'mouseDown');
+          await hold(0);
+        } else if (kind === 'answer') {
+          if (this.question === null) throw new LiveError('no-question', 'The project is not asking anything right now.');
+          runtime.emit('ANSWER', String(value));
+          await hold(0);
+        } else if (kind === 'screenshot') {
+          const {image} = await this.stageImage();
+          screenshots.push({ms: Date.now() - begin, image});
+        } else if (kind === 'pause') {
+          this.pauser.setPaused(true);
+        }
+        record(JSON.stringify(step));
+        if (stopped || kind === 'pause') break;
+      }
+    } catch (error) {
+      if (!(error instanceof LiveError)) throw error;
+      // What happened until then is worth more than the bare error.
+      stopped = error.message;
+    } finally {
+      runtime.off('AFTER_EXECUTE', onFrame);
+      if (this.session === session) {
+        for (const key of [...keysDown]) post(key, false);
+        if (mouse && mouse.down) this._postMouse(...mouse.at, false);
+      }
+    }
+    const ms = Date.now() - begin;
+    return {
+      session: this.session, stopped, ms, frames, fps: ms > 200 ? Math.round(frames / ms * 1000) : null,
+      running: this._running(), paused: this._paused(), question: this.question, problems: this.problems, timeline, screenshots
+    };
   }
 
   stageImage () {

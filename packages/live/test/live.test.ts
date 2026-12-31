@@ -5,7 +5,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { createHeadlessVM, loadProjectHeadless } from '../../../tools/vmrun/lib/harness.mjs';
@@ -20,13 +22,19 @@ const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 /** Enough of scratch-storage to create costume assets. */
 const storage = {
     scratchFetch: { setMetadata() {}, unsetMetadata() {}, RequestMetadata: {} },
-    AssetType: { ImageVector: { runtimeFormat: 'svg' } },
+    AssetType: { ImageVector: { runtimeFormat: 'svg' }, ImageBitmap: { runtimeFormat: 'png' }, Sound: { runtimeFormat: 'wav' } },
     DataFormat: { SVG: 'svg' },
-    createAsset: (type: any, dataFormat: string, data: Uint8Array) => ({ assetType: type, dataFormat, data, assetId: createHash('md5').update(data).digest('hex') }),
+    stored: new Map<string, any>(),
+    createAsset(type: any, dataFormat: string, data: Uint8Array) {
+        const asset = { assetType: type, dataFormat, data, assetId: createHash('md5').update(data).digest('hex'), decodeText: () => new TextDecoder().decode(data) };
+        this.stored.set(asset.assetId, asset);
+        return asset;
+    },
+    load(_type: any, id: string) { return Promise.resolve(this.stored.get(id) ?? null); },
 };
 
 async function open(file: string) {
-    const { vm } = createHeadlessVM();
+    const { vm, clock } = createHeadlessVM();
     await loadProjectHeadless(vm, await readFile(`${ROOT}${file}`));
     vm.runtime.storage = storage;
     let edits = 0;
@@ -36,7 +44,7 @@ async function open(file: string) {
     const use = async (name: string, args: any = {}) => (await tools.get(name)!.run(args)).map((c: any) => c.text ?? c.mimeType).join('\n');
     const target = (name: string) => vm.runtime.targets.find((t: any) => t.isOriginal && t.getName() === name);
     const scripts = async (sprite: string) => readScripts(await call('snapshot', { sprite }) as any);
-    return { vm, live, call, use, target, scripts, edits: () => edits };
+    return { vm, clock, live, call, use, target, scripts, edits: () => edits };
 }
 
 const TEMPLATE = 'packages/cli/template.sb3';
@@ -245,4 +253,105 @@ test('edits wait for the user\'s hands, and stay with the project they were mean
     const { session }: any = await p.call('state');
     p.vm.runtime.emit('PROJECT_LOADED');
     await assert.rejects(p.call('undo', { session }) as any, { code: 'project-changed' });
+});
+
+/** Run the project in real time, as the app does. */
+function running(p: any) {
+    const timer = setInterval(() => { p.clock.now += 33; p.vm.runtime._step(); }, 5);
+    return () => clearInterval(timer);
+}
+
+const timeline = (out: string) => out.split('\n').filter((l) => l.startsWith('{"ms"')).map((l) => JSON.parse(l));
+
+test('play: keys, clicks, conditions and values over time', async () => {
+    const p = await open(TEMPLATE);
+    await p.use('create_variable', { name: 'score' });
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [
+        { code: 'whenFlagClicked(() => {\n  goToXY(0, 0);\n  setVariableTo(vars.score, 0);\n  forever(() => {\n    ifThen(keyPressed("right arrow"), () => {\n      changeX(5);\n    });\n    ifThen(mouseDown(), () => {\n      goToXY(mouseX(), mouseY());\n    });\n  });\n});' },
+        { code: 'whenKeyPressed("space", () => {\n  changeVariableBy(vars.score, 1);\n});' },
+    ] }).catch((e: any) => { throw new Error(describeError(e)); });
+    const stop = running(p);
+    try {
+        const out = await p.use('play', { start: true, watch: ['score', 'Sprite1.x', 'Sprite1.y'], every: 20, steps: [
+            { key: 'space' }, { until: 'score >= 1' }, { key: 'right', hold: 100 }, { wait: 60 }, { click: { x: -100, y: 50 } },
+        ] });
+        assert.doesNotMatch(out, /STOPPED/);
+        const t = timeline(out);
+        assert.equal(t[0].did, 'green flag');
+        assert.equal(t.find((e) => e.did?.includes('until')).score, 1);
+        assert.ok(t.find((e) => e.did?.includes('right'))['Sprite1.x'] >= 10);
+        assert.ok(t.some((e) => !e.did), 'samples in between');
+        assert.ok(Math.abs(t.at(-1)['Sprite1.x'] + 100) < 1 && Math.abs(t.at(-1)['Sprite1.y'] - 50) < 1, JSON.stringify(t.at(-1)));
+        assert.equal(p.vm.runtime.ioDevices.mouse.getIsDown(), false);
+
+        const failed = await p.use('play', { steps: [{ keyDown: 'right' }, { until: 'score > 99', timeout: 100 }, { key: 'space' }] });
+        assert.match(failed, /STOPPED: "score > 99"/);
+        assert.deepEqual(p.vm.runtime.ioDevices.keyboard._keysPressed, [], 'nothing stays pressed');
+        const state = JSON.parse(await p.use('inspect'));
+        assert.equal(state.values.score, 1, 'the steps after the failed one did not run');
+        assert.equal(state.running, true);
+    } finally {
+        stop();
+    }
+});
+
+test('play checks every step before it touches anything', async () => {
+    const p = await withScript();
+    for (const [args, message] of [
+        [{ steps: [{ key: 'space' }, { jump: 1 }] }, /Step 2 needs/],
+        [{ steps: [{ key: 'hyper' }] }, /no key called/],
+        [{ steps: [{ until: 'nothing > 1' }] }, /Nothing is called "nothing"/],
+        [{ steps: [], watch: ['Sprite1.speed'] }, /Nothing is called/],
+    ] as const) await assert.rejects(p.use('play', args), message);
+    assert.equal(p.vm.runtime.ioDevices.keyboard.getLastKeyPressed(), '');
+});
+
+test('play answers a question, and stops when there is none', async () => {
+    const p = await open(TEMPLATE);
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  askAndWait("name?");\n  say(answer());\n});' }] }).catch((e: any) => { throw new Error(describeError(e)); });
+    const stop = running(p);
+    try {
+        const out = await p.use('play', { start: true, steps: [{ wait: 50 }, { answer: 'cat' }, { wait: 50 }, { answer: 'again' }] });
+        assert.match(out, /STOPPED: The project is not asking/);
+        assert.equal(p.vm.runtime.getOpcodeFunction('sensing_answer')(), 'cat');
+    } finally {
+        stop();
+    }
+});
+
+test('sounds, sprites and files: add, refuse, undo', async () => {
+    const p = await withScript();
+    const dir = await mkdtemp(join(tmpdir(), 'aw-live-'));
+    try {
+        const wav = Buffer.alloc(44 + 200);
+        wav.write('RIFF', 0); wav.write('WAVEfmt ', 8); wav.write('data', 36);
+        await writeFile(join(dir, 'jump.wav'), wav);
+        await writeFile(join(dir, 'notes.txt'), 'private');
+        await writeFile(join(dir, 'star.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
+        const sounds = () => p.target('Sprite1').getSounds().map((s: any) => s.name);
+        const had = sounds();
+        await p.use('add_sound', { sprite: 'Sprite1', file: join(dir, 'jump.wav') });
+        assert.deepEqual(sounds(), [...had, 'jump']);
+        await assert.rejects(p.use('add_sound', { sprite: 'Sprite1', file: join(dir, 'jump.wav') }), { code: 'exists' });
+        await assert.rejects(p.use('add_sound', { file: join(dir, 'notes.txt') }), { code: 'bad-file' });
+        await assert.rejects(p.use('write_costume', { file: join(dir, 'notes.txt') }), { code: 'bad-file' });
+        await assert.rejects(p.use('write_costume', { file: 'star.svg' }), { code: 'bad-file' });
+        await p.use('undo_edit');
+        assert.deepEqual(sounds(), had);
+
+        await p.use('write_costume', { sprite: 'Sprite1', file: join(dir, 'star.svg') });
+        assert.ok(p.target('Sprite1').getCostumes().some((c: any) => c.name === 'star'));
+
+        const editing = p.vm.editingTarget;
+        await p.use('create_sprite', { name: 'Star', file: join(dir, 'star.svg'), x: 30 });
+        assert.equal(p.target('Star').x, 30);
+        assert.equal(p.vm.editingTarget, editing, 'the user stays where they were');
+        await assert.rejects(p.use('create_sprite', { name: 'Star', svg: '<svg/>' }), { code: 'exists' });
+        await p.use('edit_scripts', { sprite: 'Star', edits: [{ code: 'whenFlagClicked(() => {\n  hide();\n});' }] });
+        (p.live as any)._setJournal((p.live as any).journal.slice(0, -1)); // as if the user had added that script
+        await assert.rejects(p.use('undo_edit'), { code: 'conflict' });
+        assert.ok(p.target('Star'));
+    } finally {
+        await rm(dir, { recursive: true });
+    }
 });
