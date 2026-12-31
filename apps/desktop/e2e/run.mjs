@@ -1,0 +1,272 @@
+// The real editor, the real MCP server and the real T3 Code together (Linux with Xvfb, in CI).
+//
+//   T3_BIN=t3 node e2e/run.mjs        screenshots go to e2e/output
+//
+// T3 Code runs with a throwaway data directory; nobody's own T3 Code is touched.
+import assert from 'node:assert/strict';
+import {execFileSync, spawn} from 'node:child_process';
+import fs from 'node:fs';
+import {createRequire} from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import {_electron} from 'playwright-core';
+import {parseScripts, startMcp} from './mcp-client.mjs';
+
+const require = createRequire(import.meta.url);
+const root = path.resolve(import.meta.dirname, '..');
+const output = path.join(root, 'e2e', 'output');
+fs.rmSync(output, {recursive: true, force: true});
+fs.mkdirSync(output, {recursive: true});
+const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'agentwarp-e2e-'));
+const t3Home = path.join(temporary, 't3');
+const workspace = path.join(temporary, 'demo');
+fs.mkdirSync(workspace);
+const T3_PORT = 41773;
+const T3_ORIGIN = `http://127.0.0.1:${T3_PORT}`;
+const T3 = process.env.T3_BIN || 't3';
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const until = async (what, check, timeout = 30000) => {
+  const deadline = Date.now() + timeout;
+  let last;
+  for (;;) {
+    try {
+      last = await check();
+      if (last) return last;
+    } catch (error) {
+      last = error;
+    }
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what} (last: ${last})`);
+    await sleep(200);
+  }
+};
+
+const results = [];
+let failed = false;
+const step = async (name, run) => {
+  try {
+    const note = await run();
+    results.push(`ok   ${name}${note ? ` (${note})` : ''}`);
+  } catch (error) {
+    failed = true;
+    results.push(`FAIL ${name}: ${error.stack}`);
+    try {
+      screenshot(`fail-${results.length}`);
+    } catch (e) {
+      // the report matters more
+    }
+  }
+  console.log(results.at(-1));
+};
+/** The whole screen: page.screenshot() would leave out the native T3 view. */
+const screenshot = (name) => execFileSync('import', ['-window', 'root', path.join(output, `${name}.png`)]);
+
+const t3Env = {...process.env, T3CODE_HOME: t3Home};
+const t3 = spawn(T3, ['serve', '--host', '127.0.0.1', '--port', String(T3_PORT), '--no-browser', workspace], {env: t3Env, stdio: ['ignore', fs.openSync(path.join(temporary, 't3.log'), 'w'), 'inherit']});
+await until('T3 Code', async () => (await fetch(`${T3_ORIGIN}/api/auth/session`)).ok, 90000);
+execFileSync(T3, ['project', 'add', workspace, '--title', 'demo'], {env: t3Env, stdio: 'inherit'});
+
+const env = {
+  ...t3Env,
+  AGENTWARP_T3_ORIGIN: T3_ORIGIN,
+  AGENTWARP_USER_DATA: path.join(temporary, 'profile'),
+  AGENTWARP_LIVE_FILE: path.join(temporary, 'live.json'),
+  LANG: 'en_US.UTF-8'
+};
+const electron = require('electron');
+const app = await _electron.launch({executablePath: electron, args: ['src-main/entrypoint.js'], cwd: root, env});
+const page = await app.firstWindow();
+page.on('pageerror', (error) => console.error('page error:', error));
+const mcp = startMcp({
+  command: electron,
+  args: [path.resolve(root, '../../packages/live/mcp.ts')],
+  env: {AGENTWARP_LIVE_FILE: env.AGENTWARP_LIVE_FILE, ELECTRON_RUN_AS_NODE: '1'}
+});
+
+/** Run code in the T3 view, from the outside, like a person's clicks and typing would. */
+const inT3 = (code) => app.evaluate(({webContents, session}, source) => {
+  const view = webContents.getAllWebContents().find((c) => c.session === session.fromPartition('persist:t3'));
+  return view.executeJavaScript(source, true);
+}, code);
+const typeInT3 = (text) => app.evaluate(({webContents, session}, value) => {
+  const view = webContents.getAllWebContents().find((c) => c.session === session.fromPartition('persist:t3'));
+  view.focus();
+  return view.insertText(value);
+}, text);
+const t3Visible = () => app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].contentView.children.some((v) => v.webContents && v.webContents !== BrowserWindow.getAllWindows()[0].webContents && v.getVisible()));
+const state = async () => {
+  const result = await mcp.tool('get_state');
+  assert.ok(result.ok, result.text);
+  return JSON.parse(result.text);
+};
+const tab = (name) => page.click(`[data-agentwarp-tab="${name}"]`);
+const box = (selector) => page.evaluate((s) => {
+  const {x, y, width, height} = document.querySelector(s).getBoundingClientRect();
+  return {x, y, width, height};
+}, selector);
+const canvasText = () => page.evaluate(() => document.querySelector('.blocklyWorkspace .blocklyBlockCanvas').textContent.replace(/\u00a0/g, ' '));
+const canvasPlace = () => page.evaluate(() => document.querySelector('.blocklyWorkspace .blocklyBlockCanvas').getAttribute('transform'));
+const read = async (sprite) => parseScripts((await mcp.tool('read_scripts', {sprite})).text);
+
+try {
+  await app.evaluate(({BrowserWindow, dialog}) => {
+    BrowserWindow.getAllWindows()[0].setBounds({x: 0, y: 0, width: 1440, height: 900});
+    // Native dialogs cannot be clicked from here: answer with the first button.
+    globalThis.dialogs = [];
+    dialog.showMessageBox = async (window, options) => {
+      globalThis.dialogs.push(options.message);
+      return {response: 0, checkboxChecked: false};
+    };
+  });
+  await page.waitForSelector('[data-agentwarp-tab="t3"]', {timeout: 60000});
+  await page.waitForSelector('.blocklyWorkspace .blocklyBlockCanvas', {state: 'attached'});
+  await mcp.initialize();
+  await until('the editor', async () => (await state()).targets.length > 1, 60000);
+
+  let sprite;
+  await step('the tabs take the whole area under the stage; code area and stage keep their size', async () => {
+    const CODE = '.injectionDiv';
+    const STAGE = '[class*="stage-wrapper_stage-canvas-wrapper"]';
+    await tab('sprites');
+    await page.waitForSelector('[class*="sprite-selector_sprite-selector"]', {state: 'visible'});
+    const before = [await box(CODE), await box(STAGE)];
+    const pane = await box('[class*="gui_target-wrapper"]');
+    await sleep(500);
+    screenshot('1-sprites');
+    await tab('t3');
+    await page.waitForSelector('[class*="sprite-selector_sprite-selector"]', {state: 'hidden'});
+    assert.deepEqual([await box(CODE), await box(STAGE)], before);
+    const host = await box('[data-agentwarp-host]');
+    assert.ok(host.width >= pane.width * 0.9 && host.height > 200, JSON.stringify({host, pane}));
+    await until('the T3 view', t3Visible);
+    return `code area ${Math.round(before[0].width)}px, T3 ${Math.round(host.width)}x${Math.round(host.height)}`;
+  });
+
+  await step('pairs with the real T3 Code', async () => {
+    await until('the connect button', () => inT3('!!document.querySelector("a.main")'));
+    screenshot('2-connect');
+    await inT3('document.querySelector("a.main").click()');
+    await until('a signed-in T3 Code', () => inT3(`location.origin === ${JSON.stringify(T3_ORIGIN)} && !location.pathname.startsWith('/pair') && fetch('/api/auth/session').then(r => r.json()).then(s => s.authenticated)`), 60000);
+    const saved = path.join(env.AGENTWARP_USER_DATA, 't3.json');
+    await sleep(1000);
+    if (fs.existsSync(saved)) assert.doesNotMatch(fs.readFileSync(saved, 'utf8'), /token|#/);
+    return (await app.evaluate(() => globalThis.dialogs)).join(' / ');
+  });
+
+  await step('a draft in T3 survives switching to the sprites and back', async () => {
+    const composer = '[contenteditable="true"], textarea';
+    await sleep(3000);
+    if (!await inT3(`!!document.querySelector(${JSON.stringify(composer)})`)) {
+      screenshot('3-t3-home');
+      console.log('T3 page:', await inT3('location.pathname + "\\n" + document.body.innerText.slice(0, 1500)'));
+      await inT3(`[...document.querySelectorAll('button, a')].find((b) => /new thread|start.*thread/i.test(b.getAttribute('aria-label') || b.textContent))?.click()`);
+    }
+    await until('the composer', () => inT3(`!!document.querySelector(${JSON.stringify(composer)})`), 20000);
+    await inT3(`document.querySelector(${JSON.stringify(composer)}).focus(); window.agentwarpStillHere = 1`);
+    await typeInT3('ジャンプを高くして');
+    const draft = () => inT3(`(() => { const e = document.querySelector(${JSON.stringify(composer)}); return e.value || e.textContent; })()`);
+    await until('the draft', async () => (await draft()).includes('ジャンプを高くして'));
+    screenshot('3-t3-draft');
+    await tab('sprites');
+    await until('the T3 view to hide', async () => !(await t3Visible()));
+    await sleep(1000);
+    await tab('t3');
+    await until('the T3 view', t3Visible);
+    assert.match(await draft(), /ジャンプを高くして/);
+    assert.equal(await inT3('window.agentwarpStillHere'), 1, 'the page was not reloaded');
+  });
+
+  await step('an agent edit shows up in the open editor, without moving anything', async () => {
+    sprite = (await state()).targets.find((t) => !t.isStage).name;
+    const add = await mcp.tool('edit_scripts', {sprite, summary: 'first', edits: [
+      {code: 'whenFlagClicked(() => {\n  say("hello");\n});'},
+      {code: 'whenFlagClicked(() => {\n  forever(() => {\n    turnRight(3);\n  });\n});'}
+    ]});
+    assert.ok(add.ok, add.text);
+    await until('the blocks', async () => (await canvasText()).includes('hello'));
+    const place = await canvasPlace();
+    const [script] = (await read(sprite)).filter((s) => s.code.includes('hello'));
+    const edit = await mcp.tool('edit_scripts', {sprite, summary: 'second', edits: [{script: script.id, rev: script.rev, code: script.code.replace('hello', 'from the agent')}]});
+    assert.ok(edit.ok, edit.text);
+    await until('the new text', async () => (await canvasText()).includes('from the agent'));
+    assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
+    screenshot('4-agent-edit');
+  });
+
+  await step('a running project keeps running through an edit, with its timer', async () => {
+    assert.ok((await mcp.tool('control', {action: 'start'})).ok);
+    const running = await until('the project', async () => {
+      const s = await state();
+      return s.running && s.timer > 1 && s;
+    });
+    const [script] = (await read(sprite)).filter((s) => s.code.includes('from the agent'));
+    const edit = await mcp.tool('edit_scripts', {sprite, edits: [{script: script.id, rev: script.rev, code: script.code.replace('from the agent', 'while running')}]});
+    assert.ok(edit.ok, edit.text);
+    const after = await state();
+    assert.equal(after.running, true);
+    assert.ok(after.timer >= running.timer, `${running.timer} -> ${after.timer}`);
+    const picture = await mcp.tool('see_stage');
+    const image = picture.content.find((c) => c.type === 'image');
+    assert.ok(image, picture.text);
+    fs.writeFileSync(path.join(output, 'stage.png'), Buffer.from(image.data, 'base64'));
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+    return `engine ${running.engine}, timer ${running.timer} -> ${after.timer}`;
+  });
+
+  await step('what the user types wins, and the selection is reported', async () => {
+    const [script] = (await read(sprite)).filter((s) => s.code.includes('from the agent'));
+    const field = page.locator('.blocklyWorkspace .blocklyBlockCanvas .blocklyEditableText', {hasText: 'from'}).first();
+    await field.click();
+    await page.waitForSelector('.blocklyHtmlInput');
+    const busy = mcp.tool('edit_scripts', {sprite, edits: [{script: script.id, rev: script.rev, code: script.code.replace('from the agent', 'too late')}]});
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('by hand');
+    await page.keyboard.press('Enter');
+    const refused = await busy;
+    assert.equal(refused.ok, false, refused.text);
+    const now = await read(sprite);
+    assert.ok(now.some((s) => s.code.includes('by hand')), JSON.stringify(now));
+    assert.ok((await canvasText()).includes('by hand'));
+    const {selected} = await state();
+    assert.match(selected.script.code, /by hand/);
+    return refused.text.split('\n')[0];
+  });
+
+  await step('the undo button takes back agent edits and leaves the user\'s', async () => {
+    const [script] = (await read(sprite)).filter((s) => s.code.includes('by hand'));
+    assert.ok((await mcp.tool('edit_scripts', {sprite, edits: [{script: script.id, rev: script.rev, code: script.code.replace('by hand', 'agent again')}]})).ok);
+    await until('the edit', async () => (await canvasText()).includes('agent again'));
+    await page.click('[data-agentwarp-undo]');
+    await until('the undo', async () => (await canvasText()).includes('by hand'));
+    // The edit before that one is older than what the user typed: it has to be refused.
+    assert.equal((await mcp.tool('undo_edit')).ok, false);
+    assert.ok((await canvasText()).includes('by hand'));
+  });
+
+  await step('an agent\'s SVG becomes the costume on the stage', async () => {
+    const {targets} = await state();
+    const {costume} = targets.find((t) => t.name === sprite);
+    const current = await mcp.tool('read_costume', {sprite});
+    const {rev} = JSON.parse(current.content[0].text);
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="120" viewBox="0 0 120 120"><circle cx="60" cy="60" r="56" fill="#ff4d6a"/></svg>';
+    const write = await mcp.tool('write_costume', {sprite, costume, rev, svg});
+    assert.ok(write.ok, write.text);
+    assert.match((await mcp.tool('read_costume', {sprite})).text, /ff4d6a/);
+    await sleep(500);
+    screenshot('5-costume');
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.equal(JSON.parse((await mcp.tool('read_costume', {sprite})).content[0].text).rev, rev);
+  });
+} catch (error) {
+  failed = true;
+  console.error(error);
+  screenshot('crash');
+} finally {
+  fs.writeFileSync(path.join(output, 'results.txt'), `${results.join('\n')}\n`);
+  mcp.stop();
+  // Closing asks whether to save; the test is over either way.
+  await Promise.race([app.evaluate(({app: electronApp}) => electronApp.exit(0)).catch(() => {}), sleep(5000)]);
+  t3.kill();
+}
+process.exit(failed ? 1 : 0);

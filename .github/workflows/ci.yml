@@ -1,0 +1,239 @@
+name: CI
+
+# Tests everything, builds the app for macOS, Windows and Linux (artifacts on the run) and tries the
+# result: the editor with a real T3 Code on Linux, and the packaged app on every OS.
+# A tag like agentwarp-v0.2.0 also publishes the packages as a GitHub Release.
+on:
+  push:
+    branches: [main]
+    tags: ['agentwarp-v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # npm 12 refuses dependencies from GitHub (scratch-vm, scratch-gui) unless told otherwise.
+  # package-lock.json pins each of them to a commit.
+  npm_config_allow_git: all
+  npm_config_audit: 'false'
+  npm_config_fund: 'false'
+  PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Install dependencies
+        run: |
+          for d in packages/core packages/bridge packages/bridge/client packages/acp packages/panel formats/ts tools/vmrun tools/render; do
+            (cd "$d" && npm ci --ignore-scripts)
+          done
+      - name: Live editing and MCP
+        run: node --test "packages/live/test/*.test.ts"
+      - name: Desktop units
+        run: node --test "apps/desktop/test/*.test.mjs"
+      - name: Core
+        if: ${{ !cancelled() }}
+        run: node --test "packages/core/test/*.test.ts"
+      - name: Text formats
+        if: ${{ !cancelled() }}
+        run: node --test "formats/*/test/*.test.ts"
+      - name: Headless runner
+        if: ${{ !cancelled() }}
+        run: node tools/vmrun/test.mjs
+      - name: Bridge and ACP
+        if: ${{ !cancelled() }}
+        run: |
+          (cd packages/panel && npm run build)
+          node --test "packages/bridge/test/*.test.ts" "packages/acp/test/*.test.ts"
+
+  editor:
+    name: Editor
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - name: Fetch library files, packager and extensions
+        run: npm run fetch
+      - name: Compile
+        run: npm run webpack:prod
+      - uses: actions/upload-artifact@v4
+        with:
+          name: editor
+          path: |
+            apps/desktop/dist-renderer-webpack
+            apps/desktop/dist-library-files
+            apps/desktop/dist-extensions
+            apps/desktop/dist-docs
+            apps/desktop/src-renderer/packager/standalone.html
+          if-no-files-found: error
+          retention-days: 3
+
+  e2e:
+    name: End to end with T3 Code
+    needs: editor
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+      - name: Dependencies of the MCP server
+        run: |
+          (cd ../../packages/core && npm ci)
+          (cd ../../formats/ts && npm ci)
+      - uses: actions/download-artifact@v4
+        with:
+          name: editor
+          path: apps/desktop
+      - name: Install T3 Code and a display
+        run: |
+          npm install -g t3@0.1.18
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq imagemagick xvfb fonts-noto-cjk
+          # Ubuntu blocks Chromium's sandbox for programs it does not know.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Run
+        run: xvfb-run -a -s "-screen 0 1440x900x24" npm run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-screenshots
+          path: apps/desktop/e2e/output
+          if-no-files-found: ignore
+
+  package:
+    name: ${{ matrix.name }}
+    needs: editor
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS arm64
+            os: macos-latest
+            package: --mac --arm64
+            repo: repo
+            app: dist/mac-arm64/AgentWarp.app/Contents/MacOS/AgentWarp
+            resources: dist/mac-arm64/AgentWarp.app/Contents/Resources
+          - name: Windows x64
+            os: windows-latest
+            package: --windows --x64
+            # GitHub's Windows runners write to C: very slowly.
+            repo: D:\repo
+            app: dist/win-unpacked/AgentWarp.exe
+            resources: dist/win-unpacked/resources
+          - name: Linux x64
+            os: ubuntu-latest
+            package: --appimage --tarball --x64
+            repo: repo
+            app: dist/linux-unpacked/agentwarp
+            resources: dist/linux-unpacked/resources
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ matrix.repo }}/apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: repo
+          # eval/ is not part of the app, and some of its file names are not valid on Windows.
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/eval/
+      - uses: actions/download-artifact@v4
+        with:
+          name: editor
+          path: repo/apps/desktop
+      - name: "Windows: move to D:"
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: |
+          mv repo /d/repo
+          npm config set cache 'D:\npm-cache'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts
+      - name: Stage the MCP server
+        run: npm run stage-agentwarp
+      - name: Package
+        # No signing secrets: macOS is signed ad hoc, Windows is unsigned (see README).
+        run: node release-automation/build.mjs ${{ matrix.package }} --production
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Try the packaged app
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            xvfb-run -a node e2e/packaged.mjs ${{ matrix.app }} ${{ matrix.resources }}
+          else
+            node e2e/packaged.mjs ${{ matrix.app }} ${{ matrix.resources }}
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AgentWarp ${{ matrix.name }}
+          path: |
+            ${{ matrix.repo }}/apps/desktop/dist/*.dmg
+            ${{ matrix.repo }}/apps/desktop/dist/*.exe
+            ${{ matrix.repo }}/apps/desktop/dist/*.AppImage
+            ${{ matrix.repo }}/apps/desktop/dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/agentwarp-v')
+    needs: [test, e2e, package]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: AgentWarp *
+          path: artifacts
+          merge-multiple: true
+      - run: >
+          gh release create "$GITHUB_REF_NAME" artifacts/*
+          --repo "$GITHUB_REPOSITORY"
+          --title "AgentWarp ${GITHUB_REF_NAME#agentwarp-}"
+          --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

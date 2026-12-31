@@ -1,0 +1,45 @@
+# AgentWarp (desktop app)
+
+TurboWarp Desktop with the real T3 Code under the stage, and live editing for T3's agents.
+How to use it: [the main README](../../README.md).
+
+## Where it comes from
+
+| Part | Source | Licence |
+|---|---|---|
+| App shell | [TurboWarp/desktop](https://github.com/TurboWarp/desktop) `e13c06d5196411228a4de9a139c44a6685f416b2` (its README: [README.turbowarp.md](README.turbowarp.md)) | GPL-3.0 |
+| Changes for AgentWarp's own profile, branding and packaging | [rbstxt/AgentWarp-Desktop](https://github.com/rbstxt/AgentWarp-Desktop) `f12fb1bd913694ef63e285a7dcb743fca696d72a` | GPL-3.0 |
+| Editor | [TurboTurboWarp/scratch-gui](https://github.com/TurboTurboWarp/scratch-gui) `6a18c191e518a0d4e042ffd635a9c7ad58bbe74c`: TurboWarp's editor with ttw | GPL-3.0 |
+| VM and renderer | [ttw](https://github.com/turboturbowarp/1), its WebAssembly build. Projects it cannot run use TurboWarp's scratch-vm | GPL-3.0 |
+
+Everything in this folder is GPL-3.0 ([LICENSE](LICENSE)). The rest of the repository is MIT, and the
+MCP server (`packages/live`) runs as a separate process. T3 Code is not included: the app shows the
+T3 Code that is installed on the computer.
+
+## How it works
+
+- `src-main/t3-view.js`: a sandboxed native view with its own cookie storage shows T3 Code's web app.
+  T3 forbids iframes, and its headers are left as they are. Switching to the sprites only hides the
+  view, so drafts and running tasks stay.
+- `src-renderer-webpack/editor/gui/live/pane.js`: the "Sprites / T3" tabs. They replace what is under
+  the stage and nothing else.
+- `src-renderer-webpack/editor/gui/live/live-core.mjs`: reads and patches the open project in place.
+  Every script and costume has a revision, so an edit based on an old version is refused.
+- `src-main/live-server.js`: passes calls from the MCP server to the editor. It listens on 127.0.0.1
+  with a new random token for each launch, kept in `~/.config/agentwarp/live.json` (mode 0600).
+
+## Development
+
+```sh
+npm ci --allow-git=all      # npm 12 needs the flag: scratch-gui comes from GitHub, pinned in the lock file
+npm run fetch
+npm run webpack:compile
+npm run electron:start
+```
+
+`npm test` runs the unit tests. CI (`.github/workflows/ci.yml`) also runs `e2e/run.mjs` against a real,
+throwaway T3 Code, and starts the packaged app on macOS, Windows and Linux.
+
+Environment variables for trying things without touching your own setup: `AGENTWARP_USER_DATA`
+(profile folder), `AGENTWARP_T3_ORIGIN` (address of T3 Code), `AGENTWARP_LIVE_FILE` (where the MCP
+server finds the app).

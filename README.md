@@ -1,9 +1,9 @@
 # AgentWarp
 
-**Make Scratch as agent-ready as any programming language.**
-Coding agents you already pay for (Claude Code, Codex, OpenCode) edit Scratch projects as text,
-run and test them headlessly, and work side by side with you inside TurboWarp — with an agent
-panel built into the editor.
+**TurboWarp with the real T3 Code inside, and agents that edit the project you have open.**
+
+Your code area keeps its full width: T3 Code sits under the stage, one tab away from the sprites. Its
+agents read and change blocks and costumes while the project stays open, next to you.
 
 [日本語](#日本語) | [English](#english)
 
@@ -11,11 +11,40 @@ panel built into the editor.
 
 ## 日本語
 
-AgentWarp は、Scratch プロジェクトを「エージェントが普通のコードと同じように扱える」ようにする道具一式です。
-独自の AI ハーネスは持たず、手持ちのサブスクリプションで動く既存のエージェント（Claude Code / Codex /
-OpenCode）をそのまま使います。
+AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/pingdotgg/t3code) をそのまま使えるデスクトップアプリです。
 
-### できること
+- **コード欄は狭くなりません**：ステージの下（スプライト情報・一覧・背景）を「スプライト / T3」のタブで切り替えます。
+  切り替えても、T3 の会話・書きかけの文章・進行中の作業はそのまま残ります。
+- **いつもの T3 です**：パソコンで動いている T3 Code の画面を表示するので、会話もモデル選択も画像添付も同じものです。
+- **開いたまま編集されます**：エージェントの変更は、`.sb3` を開き直さずにその場でブロックやコスチュームに反映されます。
+  スクロール位置やタイマーは変わらず、実行中のスクリプトも止まりません（変更は次にそのスクリプトが始まるときから有効）。
+- **自分の編集が優先されます**：エージェントが読んだ後に自分が変えたスクリプトは上書きされません。
+  「↶ AIの編集」ボタンは、エージェントの変更だけを元に戻します。
+
+### 使い始める
+
+1. [T3 Code](https://github.com/pingdotgg/t3code) を入れて起動しておきます。
+2. AgentWarp を入れます。[Releases](https://github.com/rbstxt/AgentWarp/releases) にまだない場合は、
+   [CI](https://github.com/rbstxt/AgentWarp/actions/workflows/ci.yml) の実行結果の Artifacts から取得できます。
+   署名と公証はまだありません。macOS は初回だけ「システム設定 > プライバシーとセキュリティ」から開く許可が必要です。
+   Windows で SmartScreen が出たら「詳細情報 > 実行」を選びます。
+3. ステージの下の「T3」タブで「接続する」を押します。自動でつながらないときは、T3 Code の設定で作った
+   ペアリングコードを入力します。
+4. エージェントにプロジェクトを触らせるには、タブの右の「⋯ > T3 用の MCP 設定をコピー」を選び、
+   T3 Code の設定に MCP サーバーとして追加します。一度だけで済みます。
+
+あとは「選んでいるブロックを直して」「この背景を夜にして」のように頼むだけです。
+
+### 制限
+
+- T3 Code の自動接続は、`t3` コマンドと起動中の T3 Code のバージョンが同じときだけ使えます。
+- Linux の AppImage は起動のたびに場所が変わるため、コピーした MCP 設定が次回使えません。`.tar.gz` 版を使うか、
+  このリポジトリの `bin/agentwarp mcp` を登録してください。
+- 編集できるコスチュームは SVG です。ビットマップは見るだけです。
+
+### CLI
+
+アプリとは別に、`.sb3` をテキストに展開して編集・テストする CLI も入っています。
 
 - **テキストで編集**：`.sb3` を 1 スクリプト = 1 文の TypeScript 風テキストに展開（`scratchblocks`、`sbpy` 形式も可）。
   型定義を生成するので、変数名やコスチューム名の打ち間違いは `tsc` で見つかります。
@@ -25,20 +54,9 @@ OpenCode）をそのまま使います。
   `run`/`test`（固定フレーム・乱数固定の決定的なヘッドレス実行と、JSON のテストシナリオ）、
   `shot`（本物の Scratch レンダラでステージを PNG/GIF に）。
 - **TurboWarp とライブ同期**：`serve` でテキストとエディタを双方向に同期。人とエージェントが同時に編集しても合流します。
-- **TurboWarp 内のエージェントパネル**：エディタの右に、Cursor / T3 Code 風のチャット。
-  ACP（Agent Client Protocol）で Claude / Codex / OpenCode をつなぎ、変更されたスクリプトをブロックの見た目でレビュー、
-  クリックでジャンプ、ターン単位で元に戻す、@ でスプライトやスクリプトを参照、ブロックの右クリックから「エージェントに聞く」。
-  TurboWarp のアクセント色とダークモードに追従します。
 - **エージェント向けの手順書**：`skill/agentwarp/SKILL.md`。`new`/`unpack` はプロジェクトに `AGENTS.md` / `CLAUDE.md` を書き出します。
 
-### いちばん簡単な使い方：AgentWarp アプリ
-
-TurboWarp にエージェントを組み込んだデスクトップアプリ
-[AgentWarp Desktop](https://github.com/rbstxt/AgentWarp-Desktop) を使えば、下のセットアップは不要です。
-Claude Code / Codex / OpenCode のどれかを入れてサインインしておき、アプリで `.sb3` を開いて右のパネルに頼むだけです
-（[インストール方法](https://github.com/rbstxt/AgentWarp-Desktop#インストール)）。
-
-### セットアップ（CLI・開発用）
+#### セットアップ
 
 Node.js 26 以上（`.ts` を直接実行します）。依存は各パッケージで `npm ci`：
 
@@ -48,7 +66,7 @@ for d in packages/core packages/bridge packages/bridge/client packages/acp packa
 done
 ```
 
-### 使い方
+#### 使い方
 
 ```sh
 bin/agentwarp unpack game.sb3 game/     # sb3 → テキスト（新規なら: bin/agentwarp new game/）
@@ -56,10 +74,10 @@ bin/agentwarp check game/               # 構文・検証・lint・型チェッ�
 bin/agentwarp test game/                # tests/*.test.json を実行
 bin/agentwarp shot game/ --frames 90 --at 0,89 --gif
 bin/agentwarp pack game/ -o game.sb3    # テキスト → sb3
-bin/agentwarp serve game/               # TurboWarp とライブ同期 + エージェントパネル（ポート 8765）
+bin/agentwarp serve game/               # TurboWarp とライブ同期 + 旧エージェントパネル（ポート 8765）
 ```
 
-**TurboWarp Desktop にパネルを入れる**：`packages/bridge/client/userscript.js` を
+**別に入れた TurboWarp Desktop で旧パネルを使う**：`packages/bridge/client/userscript.js` を
 `~/Library/Application Support/turbowarp-desktop/userscript.js`（macOS）に置いて Desktop を再起動。
 初回だけ bridge の URL とトークン（`serve` が表示、`~/.config/agentwarp/token` に保存）を入力します。
 ローダーは小さく固定で、パネル本体は bridge から読み込むため、更新時に入れ直す必要はありません。
@@ -70,6 +88,8 @@ Web 版（turbowarp.org）では開発者ツールに `packages/bridge/client/ag
 
 | 場所 | 中身 |
 |---|---|
+| `apps/desktop` | AgentWarp アプリ（GPL-3.0、[詳細](apps/desktop/README.md)） |
+| `packages/live` | 開いているプロジェクトを編集する MCP サーバー |
 | `packages/core` | IR、展開・パック（往復変換）、配置、lint、検証、ブロック一覧 |
 | `formats/ts`, `formats/scratchblocks`, `formats/sbpy` | テキスト形式（パーサとプリンタ） |
 | `packages/cli` | `agentwarp` コマンド |
@@ -84,11 +104,42 @@ Web 版（turbowarp.org）では開発者ツールに `packages/bridge/client/ag
 
 ## English
 
-AgentWarp is a toolkit that makes Scratch projects workable by coding agents the same way as ordinary
-code. It ships no AI harness of its own: it uses the agents you already run on your subscriptions
-(Claude Code, Codex, OpenCode).
+AgentWarp is a desktop app: TurboWarp's editor with [T3 Code](https://github.com/pingdotgg/t3code) in it.
 
-### Features
+- **The code area keeps its width.** The space under the stage (sprite info, sprite list, backdrops) switches
+  between "Sprites" and "T3". Threads, unsent drafts and running tasks stay when you switch.
+- **It is your own T3 Code.** The app shows the T3 Code running on your computer, with the same threads,
+  models and image attachments.
+- **Edits land in the open project.** An agent's changes to blocks and costumes appear without reopening the
+  `.sb3`. Your scroll position and the timer stay, and running scripts keep running; a changed script uses its
+  new blocks from its next start.
+- **Your edits win.** A script you changed after the agent read it is never overwritten. The "↶ AI edits"
+  button undoes the agent's changes only.
+
+### Getting started
+
+1. Install [T3 Code](https://github.com/pingdotgg/t3code) and start it.
+2. Install AgentWarp from [Releases](https://github.com/rbstxt/AgentWarp/releases), or from the artifacts of a
+   [CI run](https://github.com/rbstxt/AgentWarp/actions/workflows/ci.yml) if there is no release yet. The app
+   is not signed or notarized: on macOS, allow it once in System Settings > Privacy & Security; if Windows
+   SmartScreen warns, choose More info > Run anyway.
+3. In the "T3" tab under the stage, press Connect. If that does not work by itself, enter a pairing code made
+   in T3 Code's settings.
+4. To let agents work on the project, choose "⋯ > Copy MCP settings for T3" next to the tabs and add it as an
+   MCP server in T3 Code's settings. Once is enough.
+
+Then ask for things like "fix the block I selected" or "make this backdrop a night scene".
+
+### Limits
+
+- Automatic connection needs the `t3` command and the running T3 Code to be the same version.
+- A Linux AppImage runs from a different place each time, so copied MCP settings stop working. Use the
+  `.tar.gz`, or register `bin/agentwarp mcp` from this repository.
+- Costumes can be edited as SVG. Bitmaps are read-only.
+
+### CLI
+
+The repository also has a CLI that unpacks an `.sb3` into text to edit and test it without the app.
 
 - **Edit as text**: unpack an `.sb3` into one-TypeScript-statement-per-script text (`scratchblocks` and
   `sbpy` formats too). Generated type definitions let `tsc` catch typos in variable/costume names.
@@ -99,24 +150,14 @@ code. It ships no AI harness of its own: it uses the agents you already run on y
   (PNG/GIF of the stage with the real Scratch renderer).
 - **Live sync with TurboWarp**: `serve` keeps the text directory and the editor in sync both ways; human
   and agent edits merge.
-- **Agent panel inside TurboWarp**: a Cursor / T3 Code-style chat docked in the editor. Connects Claude /
-  Codex / OpenCode over ACP; review changed scripts rendered as real blocks, click to jump, undo a turn,
-  @-mention sprites and scripts, "Ask agent" from a block's context menu. Follows TurboWarp's accent
-  colour and dark mode.
 - **Agent playbook**: `skill/agentwarp/SKILL.md`; `new`/`unpack` write `AGENTS.md` / `CLAUDE.md` into
   the project.
 
-### Easiest: the AgentWarp app
-
-[AgentWarp Desktop](https://github.com/rbstxt/AgentWarp-Desktop) is TurboWarp with the agent built in: install
-and sign in to Claude Code, Codex or OpenCode, open an `.sb3` in the app and ask the panel on the right
-([install guide](https://github.com/rbstxt/AgentWarp-Desktop#install)). No setup below needed.
-
-### Setup (CLI / development)
+#### Setup
 
 Node.js 26+ (runs `.ts` directly). Install dependencies per package with `npm ci` (see the loop above).
 
-### Usage
+#### Usage
 
 ```sh
 bin/agentwarp unpack game.sb3 game/     # sb3 -> text (new project: bin/agentwarp new game/)
@@ -124,10 +165,10 @@ bin/agentwarp check game/
 bin/agentwarp test game/
 bin/agentwarp shot game/ --frames 90 --at 0,89 --gif
 bin/agentwarp pack game/ -o game.sb3
-bin/agentwarp serve game/               # live sync + agent panel (port 8765)
+bin/agentwarp serve game/               # live sync + the older agent panel (port 8765)
 ```
 
-**Agent panel in TurboWarp Desktop**: copy `packages/bridge/client/userscript.js` to
+**The older agent panel in a separate TurboWarp Desktop**: copy `packages/bridge/client/userscript.js` to
 `~/Library/Application Support/turbowarp-desktop/userscript.js` (macOS) and restart Desktop. Enter the
 bridge URL and token once (printed by `serve`, stored in `~/.config/agentwarp/token`). The loader is tiny
 and stable; the panel itself is served by the bridge, so updates need no reinstall. On turbowarp.org,
@@ -137,5 +178,6 @@ paste `packages/bridge/client/agentwarp-client.js` into devtools. See `packages/
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Third-party Scratch projects under `eval/fixtures/` keep their own
+The app in `apps/desktop` is GPL-3.0 ([LICENSE](apps/desktop/LICENSE)), like the TurboWarp code it is built
+on. Everything else is MIT ([LICENSE](LICENSE)). Third-party Scratch projects under `eval/fixtures/` keep their own
 CC BY-SA 2.0 licence and attribution (`eval/fixtures/SOURCES.md`).

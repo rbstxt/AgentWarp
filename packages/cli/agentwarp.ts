@@ -17,6 +17,7 @@
 //   agentwarp costumes [dir]                   collision sizes of every costume (JSON on stdout)
 //   agentwarp serve [dir] [--port N] [--token T] live-sync bridge for TurboWarp (see docs/P4-DESIGN.md)
 //   agentwarp app --root DIR --port N --token T  engine for the AgentWarp desktop app (hidden mirror per open file)
+//   agentwarp mcp                             MCP server (stdio) for the project open in the AgentWarp app
 //   agentwarp help | --help | -h
 //
 // Diagnostics always go to stderr; stdout carries only command results
@@ -57,6 +58,7 @@ const USAGE = `usage: agentwarp <command> [args]
   serve [dir] [--port N] [--token T]  live-sync bridge for TurboWarp (default port 8765; token: --token, AGENTWARP_TOKEN, or ~/.config/agentwarp/token)
   app --root DIR --port N --token T   engine of the AgentWarp desktop app: the project open in the
                                  editor gets a hidden text mirror under DIR (one per file); no workspace to manage
+  mcp                            MCP server (stdio): read and edit the project open in the AgentWarp app
   help                           this text`;
 
 async function loadFormat(name: string): Promise<Format> {
@@ -969,6 +971,9 @@ async function main() {
                 await h.close();
             }
         }
+        case 'mcp':
+            await import('../live/mcp.ts');
+            return;
         default:
             die(`unknown command "${cmd}"\n${USAGE}`);
     }

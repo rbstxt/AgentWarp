@@ -21,3 +21,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+---
+
+The desktop app in apps/desktop is based on TurboWarp Desktop and is licensed under GPL-3.0; see
+apps/desktop/LICENSE and apps/desktop/README.md. It displays the T3 Code installed on the computer and
+does not include it.

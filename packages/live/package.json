@@ -1,0 +1,10 @@
+{
+  "license": "MIT",
+  "name": "@agentwarp/live",
+  "private": true,
+  "type": "module",
+  "description": "MCP server that reads and edits the project open in the AgentWarp app",
+  "scripts": {
+    "test": "node --test \"test/*.test.ts\""
+  }
+}

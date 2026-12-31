@@ -1,0 +1,87 @@
+/* AgentWarp: the area under the stage shows either the sprites and backdrops or T3 Code. */
+:global([class*="gui_target-wrapper"].aw-pane) {
+  flex-direction: column;
+}
+
+.bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 2px;
+  height: 30px;
+  margin-bottom: 4px;
+  padding: 0 2px;
+  box-sizing: border-box;
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  color: var(--text-primary);
+  user-select: none;
+}
+
+.bar button {
+  height: 26px;
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  font-weight: bold;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0.65;
+}
+
+.bar button:hover {
+  opacity: 1;
+}
+
+.bar button:focus-visible {
+  outline: 2px solid var(--looks-secondary);
+  outline-offset: -2px;
+}
+
+.bar button[aria-selected="true"] {
+  background: var(--looks-transparent);
+  color: var(--looks-secondary);
+  opacity: 1;
+}
+
+.spacer {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.bar .action {
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: normal;
+}
+
+.bar button[hidden] {
+  display: none;
+}
+
+/* T3 Code itself is a separate native view that the app keeps exactly over this box. */
+.host {
+  display: none;
+  flex: 1 1 auto;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--ui-black-transparent);
+  border-radius: 8px;
+  background: var(--ui-secondary);
+  color: var(--text-primary);
+  box-sizing: border-box;
+}
+
+:global(.aw-pane.aw-t3) .host {
+  display: flex;
+}
+
+:global(.aw-pane.aw-t3 > [class*="target-pane_target-pane"]) {
+  display: none;
+}
