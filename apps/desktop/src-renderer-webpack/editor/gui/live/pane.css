@@ -255,8 +255,9 @@
   clip-path: inset(-100vh -100vw -100vh var(--aw-palette));
 }
 
+/* Any clip-path would also put the dragged block behind the panel. */
 :global(body.aw-t3-left.aw-t3-trash [class*="gui_blocks-wrapper"] .injectionDiv) {
-  clip-path: inset(-100vh -100vw -100vh calc(var(--aw-palette) - var(--aw-left)));
+  clip-path: none;
 }
 
 /* Nothing of it can fold, unfold or be clicked there. Blocks in it still need to be measured. */

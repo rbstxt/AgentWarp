@@ -889,6 +889,17 @@ try {
     await until('T3 to step aside', async () => !(await t3Visible()));
     await sleep(1000);
     screenshot('15-t3-left-delete');
+    // The dragged block is in front of the panel: ask the page what is on top, with the block made clickable.
+    assert.equal(await page.evaluate(() => {
+      const surface = document.querySelector('.blocklyBlockDragSurface');
+      const {left, top} = surface.querySelector('.blocklyDraggable').getBoundingClientRect();
+      const style = document.createElement('style');
+      style.textContent = '.blocklyBlockDragSurface, .blocklyBlockDragSurface * { pointer-events: all !important; }';
+      document.head.append(style);
+      const front = surface.contains(document.elementFromPoint(left + 10, top + 30));
+      style.remove();
+      return front;
+    }), true, 'the dragged block is in front');
     await page.mouse.move(x, y, {steps: 10});
     await until('T3 to come back', t3Visible);
     await page.mouse.move(200, y, {steps: 10});
