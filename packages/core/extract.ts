@@ -14,6 +14,7 @@ import type {
     NameTables,
     Script,
 } from './ir.ts';
+import { argKeys } from './ir.ts';
 import { getBlockSpec, isMenuShadow } from './catalog/index.ts';
 
 export type AnchorMap = Record<string, string>; // anchor -> base block id / comment id
@@ -277,6 +278,8 @@ function extractBlock(ctx: Ctx, id: string): Block | null {
         const block: Block = { opcode, inputs: {}, fields: {}, srcId: id };
         if (opcode === 'procedures_call') {
             block.proc = { proccode: String(raw.mutation?.proccode ?? ''), argumentnames: [], argumentdefaults: [], warp: false };
+            const def = ctx.defs.get(block.proc.proccode);
+            if (def) block.args = argKeys(def.argNames);
         } else if (raw.mutation !== undefined && raw.mutation !== null && typeof raw.mutation === 'object') {
             block.mutation = JSON.parse(JSON.stringify(raw.mutation));
         }
@@ -305,7 +308,9 @@ function extractBlock(ctx: Ctx, id: string): Block | null {
             }
             if (opcode === 'procedures_call') {
                 const def = ctx.defs.get(String(raw.mutation?.proccode ?? ''));
-                const argName = def ? def.argNames[def.argIds.indexOf(iname)] : undefined;
+                // Left over from an argument the definition no longer has. Neither the VM nor the editor reads it.
+                if (def && !def.argIds.includes(iname)) continue;
+                const argName = def ? block.args![def.argIds.indexOf(iname)] : undefined;
                 const value = extractInputValue(ctx, opcode, iname, ival[1]);
                 if (value === null) continue;
                 block.inputs[argName ?? iname] = value;

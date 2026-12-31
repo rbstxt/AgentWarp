@@ -498,8 +498,20 @@ export class LiveEditor {
       }
     }
 
+    this._checkDrawable(target, ops);
+
     const variables = (params.variables || []).map((v) => this._createVariable(v)).filter(Boolean);
-    this._patch(target, ops);
+    const problem = this._patch(target, ops);
+    if (problem) {
+      // Never leave the user with blocks they cannot see.
+      this._patch(target, ops.map((op) => ({
+        remove: op.add ? this._script(target, op.add.top, this._serialized(target)) : null,
+        add: op.remove
+      })), false);
+      this._removeUnusedVariables(variables);
+      this._reloadWorkspace();
+      throw new LiveError('not-drawable', `The editor could not draw these blocks, so the edit was taken back: ${problem.message}`);
+    }
     const after = this._serialized(target);
     const entry = {
       id: this.nextEntry++,
@@ -521,8 +533,48 @@ export class LiveEditor {
     };
   }
 
-  /** Swap scripts in the VM and in the visible workspace. */
-  _patch (target, ops) {
+  /**
+   * Build the new scripts in a workspace nobody sees. The editor throws at a block that does not
+   * fit where it is, and then leaves it half drawn and every script after it out of the workspace.
+   */
+  _checkDrawable (target, ops) {
+    const Blockly = this.getBlockly();
+    if (!Blockly || !Blockly.Workspace) return;
+    for (const op of ops) {
+      if (!op.add) continue;
+      const blocks = Object.create(target.blocks, {_blocks: {value: this.sb3.deserializeBlocks(clone(op.add.blocks))}});
+      const workspace = new Blockly.Workspace();
+      const newBlock = workspace.newBlock;
+      workspace.newBlock = function (...args) {
+        const block = newBlock.apply(this, args);
+        // Custom blocks draw their arguments as they are built.
+        block.initSvg = block.render = () => {};
+        return block;
+      };
+      // Only a workspace on the screen has a palette to add the "return" block to.
+      workspace.enableProcedureReturns = () => {};
+      Blockly.Events.disable();
+      try {
+        Blockly.Xml.domToBlock(this._scriptDom(blocks, op.add.top, {}), workspace);
+      } catch (error) {
+        throw new LiveError('not-drawable', `The editor cannot show these blocks, so nothing was applied: ${error.message}`);
+      } finally {
+        workspace.dispose();
+        Blockly.Events.enable();
+      }
+    }
+  }
+
+  _scriptDom (blocks, top, comments) {
+    const xml = blocks.blockToXML(top, comments);
+    return this.getBlockly().Xml.textToDom(`<xml xmlns="http://www.w3.org/1999/xhtml">${xml}</xml>`).firstElementChild;
+  }
+
+  /**
+   * Swap scripts in the VM and in the visible workspace.
+   * @returns {Error|null} Why the workspace could not be redrawn, if it could not.
+   */
+  _patch (target, ops, draw = true) {
     const {blocks} = target;
     const oldOrder = Object.keys(blocks._blocks);
     for (const op of ops) {
@@ -558,15 +610,16 @@ export class LiveEditor {
       }
     }
     blocks.resetCache();
-    if (this.vm.editingTarget === target) this._patchWorkspace(target, ops);
+    const problem = draw && this.vm.editingTarget === target ? this._patchWorkspace(target, ops) : null;
     this.vm.runtime.emitProjectChanged();
+    return problem;
   }
 
   /** Redraw only the scripts that changed. The user's undo history, scroll and selection stay. */
   _patchWorkspace (target, ops) {
     const Blockly = this.getBlockly();
     const workspace = this.getWorkspace();
-    if (!Blockly || !workspace) return;
+    if (!Blockly || !workspace) return null;
     const selected = Blockly.selected && Blockly.selected.workspace === workspace ? Blockly.selected.id : null;
     Blockly.Events.disable();
     try {
@@ -576,8 +629,7 @@ export class LiveEditor {
           if (old) old.dispose(false, false);
         }
         if (op.add) {
-          const xml = target.blocks.blockToXML(op.add.top, target.comments);
-          const dom = Blockly.Xml.textToDom(`<xml xmlns="http://www.w3.org/1999/xhtml">${xml}</xml>`).firstElementChild;
+          const dom = this._scriptDom(target.blocks, op.add.top, target.comments);
           const block = Blockly.Xml.domToBlock(dom, workspace);
           const x = Number(dom.getAttribute('x')) || 0;
           block.moveBy(workspace.RTL ? workspace.getWidth() - x : x, Number(dom.getAttribute('y')) || 0);
@@ -595,14 +647,25 @@ export class LiveEditor {
         if (block && block.select) block.select();
       }
     } catch (error) {
-      console.error('AgentWarp: could not redraw the edited scripts, reloading the workspace', error);
-      this.vm.emitWorkspaceUpdate();
+      console.error('AgentWarp: could not redraw the edited scripts', error);
+      return error;
     } finally {
       Blockly.Events.enable();
     }
     // The toolbox lists the sprite's custom blocks; nothing else in it depends on scripts.
     const defines = (script) => !!script && Object.values(script.blocks).some((b) => b.opcode === 'procedures_definition');
     if (ops.some((op) => defines(op.remove) || defines(op.add))) this._refreshToolbox();
+    return null;
+  }
+
+  /** Draw every script again. A load that failed half way leaves these switched off. */
+  _reloadWorkspace () {
+    const workspace = this.getWorkspace();
+    if (workspace) {
+      workspace.setResizesEnabled(true);
+      workspace.setToolboxRefreshEnabled(true);
+    }
+    this.vm.emitWorkspaceUpdate();
   }
 
   _refreshToolbox () {
@@ -675,7 +738,13 @@ export class LiveEditor {
 
   _makeAsset (svg) {
     const {storage} = this.vm.runtime;
-    return storage.createAsset(storage.AssetType.ImageVector, storage.DataFormat.SVG, new TextEncoder().encode(svg), null, true);
+    return this._keep(storage.createAsset(storage.AssetType.ImageVector, storage.DataFormat.SVG, new TextEncoder().encode(svg), null, true));
+  }
+
+  /** Creating an asset does not store it, and what the VM cannot find in storage it shows as a "?". */
+  _keep (asset) {
+    this.vm.runtime.storage.builtinHelper._store(asset.assetType, asset.dataFormat, asset.data, asset.assetId);
+    return asset;
   }
 
   /** Give a costume this SVG. A new skin id makes an open paint editor load it too. */
@@ -749,7 +818,7 @@ export class LiveEditor {
   _storeAsset (kind, format, base64) {
     const {storage} = this.vm.runtime;
     const bytes = base64ToBytes(base64);
-    return storage.createAsset(storage.AssetType[kind], format, bytes, null, true);
+    return this._keep(storage.createAsset(storage.AssetType[kind], format, bytes, null, true));
   }
 
   /** A PNG or JPEG as an unloaded costume, shown at its own size (half, if it is larger than the stage). */
@@ -790,7 +859,7 @@ export class LiveEditor {
     // The VM switches to a new costume; the stage should keep showing what it shows.
     target.setCostume(currentCostume);
     const edit = this._journalAsset({kind: 'costume', label: `Added costume ${costume.name}`, before: null, costume, targetId: target.id, afterRev: costume.assetId});
-    return {session: this.session, edit, costume: costume.name, rev: costume.assetId, shownAs: costume.size};
+    return {session: this.session, edit, costume: costume.name, rev: costume.assetId, shownAs: costume.size && costume.size.map((n) => n / costume.bitmapResolution)};
   }
 
   async addSound (params) {
@@ -840,6 +909,11 @@ export class LiveEditor {
       x: Number(params.x) || 0, y: Number(params.y) || 0, size: 100, direction: 90, draggable: false, rotationStyle: 'all around'
     }));
     const target = this.vm.runtime.targets.find((t) => !before.has(t));
+    if (target.getCostumes()[0].broken) {
+      this.vm.deleteSprite(target.id);
+      if (editing) this.vm.setEditingTarget(editing.id);
+      throw new LiveError('bad-image', 'This image could not be loaded, so no sprite was added.');
+    }
     // The VM opens the new sprite. Bring the user back to the one they were editing.
     if (editing && this.vm.editingTarget !== editing) this.vm.setEditingTarget(editing.id);
     const edit = this._journalAsset({kind: 'sprite', label: `Added sprite ${name}`, targetId: target.id, afterRev: this._spriteRev(target)});
@@ -900,7 +974,7 @@ export class LiveEditor {
       for (const op of ops) {
         if (op.add && Object.keys(op.add.blocks).some((id) => has(now.blocks, id) && !freed.has(id))) refuse();
       }
-      if (ops.length) this._patch(target, ops);
+      if (ops.length && this._patch(target, ops)) this._reloadWorkspace();
       this._removeUnusedVariables(entry.variables);
       this.vm.runtime.emitProjectChanged();
     }

@@ -8,6 +8,7 @@
  * - New variables/lists referenced but not declared are diagnostic ERRORS.
  */
 import type { Block, Comment, Diagnostic, Input, Loc, Script } from './ir.ts';
+import { argKeys, renamedArgs } from './ir.ts';
 import { getBlockSpec } from './catalog/index.ts';
 import { makeId } from './ids.ts';
 import { extractTarget, type AnchorMap } from './extract.ts';
@@ -925,6 +926,14 @@ function buildGeneric(ctx: RCtx, eNode: Block, baseId: string | null, parentId: 
     return id;
 }
 
+/** Ids for the arguments of an edited definition: the old ones wherever the argument is still there. */
+function reuseArgIds(ctx: RCtx, names: string[], base: { argNames: string[]; argIds: string[] } | null): string[] {
+    const oldKeys = argKeys(base?.argNames ?? []);
+    const newKeys = argKeys(names);
+    const renamed = renamedArgs(oldKeys, newKeys);
+    return newKeys.map((key) => base?.argIds[oldKeys.indexOf(renamed.get(key) ?? key)] ?? freshId(ctx));
+}
+
 function buildDefinition(ctx: RCtx, eNode: Block, baseId: string | null, parentId: string | null, depth: number): string {
     const proc = eNode.proc ?? { proccode: '', argumentnames: [], argumentdefaults: [], warp: false };
     const id = baseId ?? freshId(ctx);
@@ -936,11 +945,7 @@ function buildDefinition(ctx: RCtx, eNode: Block, baseId: string | null, parentI
     }
     let rec = ctx.defs.get(proc.proccode);
     if (!rec) {
-        const argIds = proc.argumentnames.map((n) => {
-            const bi = baseInfo?.argNames.indexOf(n) ?? -1;
-            if (bi >= 0 && baseInfo) return baseInfo.argIds[bi];
-            return freshId(ctx);
-        });
+        const argIds = reuseArgIds(ctx, proc.argumentnames, baseInfo);
         rec = { argIds, argNames: [...proc.argumentnames], argDefaults: [...proc.argumentdefaults], warp: proc.warp };
         ctx.defs.set(proc.proccode, rec);
     }
@@ -966,7 +971,7 @@ function buildDefinition(ctx: RCtx, eNode: Block, baseId: string | null, parentI
             if (argId in protoInputsBase) candidates.push(protoInputsBase[argId]?.[1]);
             if (bi >= 0) candidates.push(protoInputsBase[baseInfo.argIds[bi]]?.[1]);
             for (const cand of candidates) {
-                if (typeof cand !== 'string') continue;
+                if (typeof cand !== 'string' || cand in ctx.out) continue;
                 const candBlock = ctx.baseBlocks[cand];
                 if (candBlock && typeof candBlock === 'object' && !Array.isArray(candBlock)) {
                     repId = cand;
@@ -1065,11 +1070,13 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
             proccode,
             argumentids: JSON.stringify(def.argIds),
             warp: 'false',
+            ...(baseObj?.mutation?.return === undefined ? {} : { return: baseObj.mutation.return }),
         },
     };
     ctx.out[id] = entry;
+    const keys = argKeys(def.argNames);
     for (const [argName, einput] of Object.entries(eNode.inputs)) {
-        const ai = def.argNames.indexOf(argName);
+        const ai = keys.indexOf(argName);
         if (ai < 0) {
             rdiag(ctx, `procedure call "${proccode}" has no argument "${argName}"`, eNode.loc);
             continue;
@@ -1121,6 +1128,27 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
     if (cid) entry.comment = cid;
     else delete entry.comment;
     return id;
+}
+
+/**
+ * A call says in its mutation whether it is a statement, a reporter (1) or a boolean (2). Without
+ * that the editor cannot plug it into a slot.
+ */
+function markReturningCalls(ctx: RCtx): void {
+    const asValue = new Map<string, boolean>();
+    for (const b of Object.values<any>(ctx.out)) {
+        if (!b || typeof b !== 'object' || Array.isArray(b)) continue;
+        for (const [name, input] of Object.entries<any>(b.inputs ?? {})) {
+            if (name === 'SUBSTACK' || name === 'SUBSTACK2' || typeof input?.[1] !== 'string') continue;
+            if (ctx.out[input[1]]?.opcode !== 'procedures_call') continue;
+            asValue.set(input[1], getBlockSpec(b.opcode)?.inputs.find((i) => i.name === name)?.kind === 'boolean');
+        }
+    }
+    for (const [id, b] of Object.entries<any>(ctx.out)) {
+        if (b?.opcode !== 'procedures_call' || !b.mutation) continue;
+        if (asValue.has(id)) b.mutation.return ??= asValue.get(id) ? '2' : '1';
+        else if (typeof b.parent === 'string' || b.next) delete b.mutation.return;
+    }
 }
 
 function reconcileAttachedComment(
@@ -1347,11 +1375,7 @@ export function reconcileTarget(
             const bySrc = baseDefInfo(baseBlocks, script.top.srcId);
             if (bySrc && bySrc.proccode === proc.proccode) baseInfo = bySrc;
         }
-        const argIds = proc.argumentnames.map((n) => {
-            const bi = baseInfo?.argNames.indexOf(n) ?? -1;
-            if (bi >= 0 && baseInfo) return baseInfo.argIds[bi];
-            return freshId(ctx);
-        });
+        const argIds = reuseArgIds(ctx, proc.argumentnames, baseInfo);
         if (argIds.some((a) => !baseInfo?.argIds.includes(a))) ctx.changed = true;
         ctx.defs.set(proc.proccode, {
             argIds,
@@ -1476,6 +1500,7 @@ export function reconcileTarget(
         cursor.y += Math.max(est.h, 40) + 72;
     };
     for (const { script } of pending) placeNew(script);
+    markReturningCalls(ctx);
 
     // Carry over orphan base blocks (unreachable cruft) so changed targets
     // don't lose data the IR never sees; repair dangling links.

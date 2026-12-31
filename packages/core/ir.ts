@@ -36,6 +36,8 @@ export interface Block {
     mutation?: Record<string, unknown>;
     /** Present on procedures_definition / procedures_call. */
     proc?: ProcDef;
+    /** On procedures_call, after extract: every argument of the definition, in order (see argKeys). */
+    args?: string[];
     comment?: Comment;
     next?: Block;
     /** Base block id; present after extract. */
@@ -62,6 +64,31 @@ export interface ProcDef {
     argumentnames: string[];
     argumentdefaults: string[];
     warp: boolean;
+}
+
+/**
+ * What the arguments of a custom block are called as keys of a call's inputs: their names, told
+ * apart where a definition uses the same name twice.
+ */
+export function argKeys(names: string[]): string[] {
+    const taken = new Set(names);
+    return names.map((name, i) => {
+        if (names.indexOf(name) === i) return name;
+        let n = 2;
+        while (taken.has(`${name}#${n}`)) n++;
+        taken.add(`${name}#${n}`);
+        return `${name}#${n}`;
+    });
+}
+
+/** Arguments that were given another name in the same place: new key -> old key. */
+export function renamedArgs(oldKeys: string[], newKeys: string[]): Map<string, string> {
+    const out = new Map<string, string>();
+    if (oldKeys.length !== newKeys.length) return out;
+    newKeys.forEach((key, i) => {
+        if (key !== oldKeys[i] && !oldKeys.includes(key) && !newKeys.includes(oldKeys[i])) out.set(key, oldKeys[i]);
+    });
+    return out;
 }
 
 export interface Comment {

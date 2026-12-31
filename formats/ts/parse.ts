@@ -4,6 +4,7 @@
  */
 import * as ts from 'typescript';
 import type { Block, Comment, Diagnostic, FormatCtx, Input, Script } from '../../packages/core/ir.ts';
+import { argKeys } from '../../packages/core/ir.ts';
 import { getBlockSpec } from '../../packages/core/catalog/index.ts';
 import { allFnNames, opcodeForFn } from './names.ts';
 import { proccodePlaceholders, SHADOW_TAG } from './print.ts';
@@ -451,8 +452,14 @@ function decodeProcCall(ctx: Ctx, node: ts.CallExpression, scope: ProcScope): Bl
         return null;
     }
     const def = ctx.procDefs.get(proccode);
-    const argNames = def ? def.argNames : rest.map((_, i) => `arg${i}`);
+    const argNames = def ? argKeys(def.argNames) : rest.map((_, i) => `arg${i}`);
     if (!def) err(ctx, node, `procedure call "${proccode}" doesn't match a definition${suggest(proccode, [...ctx.procDefs.keys()])}`);
+    if (def && rest.length !== argNames.length) {
+        const kinds = proccodePlaceholders(proccode);
+        const list = argNames.map((n, i) => (kinds[i] === 'b' ? `${n} (boolean)` : n)).join(', ');
+        err(ctx, node, `call(${JSON.stringify(proccode)}) passes ${rest.length} argument(s) but the block takes ${argNames.length}: ${list || 'none'}. Arguments go by position, so write undefined for an empty slot`);
+        return null;
+    }
     const inputs: Record<string, Input> = {};
     rest.forEach((expr, i) => {
         const name = argNames[i] ?? `arg${i}`;

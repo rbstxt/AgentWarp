@@ -92,7 +92,7 @@ comment("lone workspace comment");   // workspace comment (its own script)
 ## Procedures
 
 - `define("collide %n %n", { warp: true }, (dx, dy) => {...})`. `%n` = number arg, `%s` = text arg, `%b` = boolean arg — one JS parameter per placeholder, in order. Defaults are JS defaults. Argument names must be valid JS names; anything else becomes `$arg` with the real name kept in a `/* "…" */` comment — do not touch those comments.
-- Calls: `call("collide %n %n", 5, 6)` — positional, same order as the define; arg count mismatches are `check` errors/warnings.
+- Calls: `call("collide %n %n", 5, 6)` — positional, same order as the define. Pass every argument and write `undefined` for an empty slot (`call("fx %s %b %s", 1, undefined, 3)`); any other count is an error. A `%b` slot takes a boolean block or `undefined`, never a number or text.
 
 ## Types (`tsc --noEmit` + generated `.d.ts`)
 

@@ -6,6 +6,7 @@
  * rebuilt; block ids survive wherever the block does.
  */
 import type { Block, Diagnostic, Script } from '../core/ir.ts';
+import { argKeys, renamedArgs } from '../core/ir.ts';
 import type { AnchorMap } from '../core/extract.ts';
 import { extractTarget } from '../core/extract.ts';
 import { reconcileTarget, type TargetDecls } from '../core/reconcile.ts';
@@ -205,6 +206,39 @@ function newErrors(before: Diagnostic[], after: Diagnostic[]): string[] {
     return out;
 }
 
+const definitions = (scripts: Script[]) =>
+    new Map(scripts.flatMap((s) => (s.top?.opcode === 'procedures_definition' && s.top.proc ? [[s.top.proc.proccode, s.top.proc] as const] : [])));
+
+/**
+ * Keep the scripts that are not being edited in step with edited definitions: calls follow a renamed
+ * argument. Returns an error for each script that calls a block the edit takes away.
+ */
+function adaptCalls(before: Script[], after: Script[], replaced: Map<string, unknown>): string[] {
+    const old = definitions(before);
+    const now = definitions(after);
+    const errors: string[] = [];
+    for (const s of after) {
+        if (!s.anchor || replaced.has(s.anchor) || s.kind === 'comment') continue;
+        const gone = new Set<string>();
+        eachBlock(s.top, (b) => {
+            const was = b.opcode === 'procedures_call' ? old.get(b.proc!.proccode) : undefined;
+            if (!was) return;
+            const is = now.get(was.proccode);
+            if (!is) {
+                gone.add(was.proccode);
+                return;
+            }
+            for (const [to, from] of renamedArgs(argKeys(was.argumentnames), argKeys(is.argumentnames))) {
+                if (!(from in b.inputs)) continue;
+                b.inputs[to] = b.inputs[from];
+                delete b.inputs[from];
+            }
+        });
+        for (const proccode of gone) errors.push(`script ${s.anchor} still calls ${JSON.stringify(proccode)}, which this edit removes or renames; change that script in the same edit`);
+    }
+    return errors;
+}
+
 /** Turn edited text into script replacements. Throws EditError, with line numbers, if any of it is wrong. */
 export function planEdits(snapshot: Snapshot, edits: EditRequest[]): EditPlan {
     const { scripts, anchors } = extract(snapshot);
@@ -259,6 +293,9 @@ export function planEdits(snapshot: Snapshot, edits: EditRequest[]): EditPlan {
         else all.push(s);
     }
     all.push(...added);
+
+    errors.push(...adaptCalls(scripts, all, replaced));
+    if (errors.length) throw new EditError(errors.join('\n'));
 
     const project = projectOf(snapshot);
     const usedIds = new Set<string>();

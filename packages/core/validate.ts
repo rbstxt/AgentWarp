@@ -269,6 +269,44 @@ function checkListField(ctx: Ctx, target: string, blockId: string, opcode: strin
 }
 
 /** literal tag must be 4..13 when the primary is an inline [tag, value] pair. */
+/** What a slot that only takes boolean (hexagonal) blocks is called, or null for any other slot. */
+function booleanSlot(ctx: Ctx, target: string, opcode: string, iname: string, block: any): string | null {
+    if (opcode === 'procedures_call') {
+        const proccode = String(block?.mutation?.proccode ?? '');
+        const at = ctx.defs.get(target)?.get(proccode)?.argIds.indexOf(iname) ?? -1;
+        const kinds = [...proccode.matchAll(/%([snb])/g)].map((m) => m[1]);
+        return at >= 0 && kinds[at] === 'b' ? `argument ${at + 1} of "${proccode}"` : null;
+    }
+    const kind = getBlockSpec(opcode)?.inputs.find((i) => i.name === iname)?.kind;
+    return kind === 'boolean' ? `input "${iname}" of "${opcode}"` : null;
+}
+
+/**
+ * The editor refuses to connect a number or text to a boolean slot, and then shows none of the
+ * scripts after it. It accepts boolean blocks, variables and lists.
+ */
+function checkBooleanSlot(ctx: Ctx, target: string, blockId: string, opcode: string, iname: string, ival: any, blocks: Record<string, any>): void {
+    const slot = booleanSlot(ctx, target, opcode, iname, blocks[blockId]);
+    if (!slot || !Array.isArray(ival)) return;
+    let got: string | null = null;
+    for (const content of ival.slice(1)) {
+        if (Array.isArray(content)) {
+            if (content[0] !== 12 && content[0] !== 13) got = JSON.stringify(content[1]);
+        } else if (typeof content === 'string') {
+            const child = blocks[content];
+            if (!child || isCompact(child) || child.opcode === 'procedures_call') continue;
+            if (['data_variable', 'data_listcontents', 'argument_reporter_boolean'].includes(child.opcode)) continue;
+            const shape = getBlockSpec(child.opcode)?.shape;
+            if (child.opcode === 'argument_reporter_string_number' || shape === 'reporter' || shape === 'menu') got = `"${child.opcode}"`;
+        }
+        if (got) break;
+    }
+    if (got) {
+        push(ctx, 'not-boolean', 'error', target, blockId, opcode,
+            `${slot} takes only a boolean block (a comparison such as equals), but got ${got}; leave it empty for false`);
+    }
+}
+
 function checkInputPrimary(
     ctx: Ctx,
     target: string,
@@ -281,6 +319,7 @@ function checkInputPrimary(
     // Procedure plumbing (definition custom_block, prototype arg shadows, call
     // args) is mutation-driven and validated by the procedure rules instead.
     if (opcode === 'procedures_definition' || opcode === 'procedures_prototype') return;
+    checkBooleanSlot(ctx, target, blockId, opcode, iname, ival, blocks);
     if (!Array.isArray(ival) || ival.length < 2) {
         push(ctx, 'bad-input-shape', 'error', target, blockId, opcode, `input "${iname}" is malformed`);
         return;

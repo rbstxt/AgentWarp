@@ -10,6 +10,7 @@ import {createRequire} from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import {_electron} from 'playwright-core';
+import {connect} from '../../../packages/live/connection.ts';
 import {parseScripts, startMcp} from './mcp-client.mjs';
 
 const require = createRequire(import.meta.url);
@@ -299,6 +300,68 @@ try {
     // The edit before that one is older than what the user typed: it has to be refused.
     assert.equal((await mcp.tool('undo_edit')).ok, false);
     assert.ok((await canvasText()).includes('by hand'));
+  });
+
+  await step('blocks the editor cannot draw never reach it, and a failed drawing is taken back', async () => {
+    const drawn = () => page.evaluate(() => {
+      const workspace = window.ScratchBlocks.getMainWorkspace();
+      const blocks = workspace.getAllBlocks();
+      const inDom = [...workspace.getCanvas().querySelectorAll('.blocklyDraggable')];
+      return {
+        blocks: blocks.length,
+        // A block that was never rendered has no outline, only its labels on top of each other.
+        halfDrawn: inDom.filter((g) => !(g.querySelector(':scope > .blocklyPath')?.getAttribute('d'))).length,
+        strays: inDom.length - blocks.length
+      };
+    });
+    const proc = 'mix ( first: %s second: %s when: %b ) 50% | third: %s last one: %s';
+    const made = await mcp.tool('edit_scripts', {sprite, edits: [
+      {code: `define(${JSON.stringify(proc)}, { warp: true }, (first, second, when, third, last) => {\n  setSize(first);\n});`},
+      {code: `whenKeyPressed("e", () => {\n  call(${JSON.stringify(proc)}, 1, 2, undefined, 4, 5);\n  hide();\n});`}
+    ]});
+    assert.ok(made.ok, made.text);
+    await until('the custom block', async () => (await canvasText()).includes('last one:'));
+    const before = await drawn();
+    assert.deepEqual([before.halfDrawn, before.strays], [0, 0]);
+    const caller = (await read(sprite)).find((s) => s.code.includes('call('));
+    assert.match(caller.code, /1, 2, undefined, 4, 5\)/);
+    await sleep(1500);
+    screenshot('custom-block');
+
+    const shifted = await mcp.tool('edit_scripts', {sprite, edits: [{script: caller.id, rev: caller.rev, code: caller.code.replace('undefined, ', '')}]});
+    assert.equal(shifted.ok, false);
+    assert.match(shifted.text, /passes 4 argument/);
+
+    // Past the checks on the text: the editor itself has to refuse.
+    const live = connect(env.AGENTWARP_LIVE_FILE);
+    const snapshot = await live('snapshot', {sprite});
+    const block = {next: null, parent: null, fields: {}, shadow: false, topLevel: true, x: 0, y: 0};
+    const bad = {top: 'e2eBad', comments: {}, blocks: {e2eBad: {...block, opcode: 'control_wait_until', inputs: {CONDITION: [1, [10, '50']]}}}};
+    await assert.rejects(live('apply', {targetId: snapshot.target.id, ops: [{remove: null, add: bad}]}), /cannot show these blocks.*expected Boolean/);
+    assert.deepEqual(await drawn(), before);
+
+    // And if drawing fails in spite of everything.
+    await page.evaluate(() => {
+      const {Xml} = window.ScratchBlocks;
+      const original = Xml.domToBlock;
+      Xml.domToBlock = (dom, workspace) => {
+        if (!workspace.rendered) return original.call(Xml, dom, workspace);
+        Xml.domToBlock = original;
+        workspace.newBlock('looks_hide').initSvg();
+        throw new Error('made to fail');
+      };
+    });
+    const failed = await mcp.tool('edit_scripts', {sprite, edits: [{script: caller.id, rev: caller.rev, code: caller.code.replace('hide()', 'show()')}]});
+    assert.equal(failed.ok, false);
+    assert.match(failed.text, /taken back: made to fail/);
+    assert.deepEqual(await drawn(), before);
+    assert.equal((await read(sprite)).find((s) => s.id === caller.id).code, caller.code);
+    const again = await mcp.tool('edit_scripts', {sprite, edits: [{script: caller.id, rev: caller.rev, code: caller.code.replace('hide()', 'show()')}]});
+    assert.ok(again.ok, again.text);
+    assert.deepEqual(await drawn(), before);
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    return `${before.blocks} blocks, all drawn`;
   });
 
   await step('an agent\'s SVG becomes the costume on the stage', async () => {

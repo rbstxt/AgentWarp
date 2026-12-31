@@ -27,8 +27,13 @@ const storage = {
     stored: new Map<string, any>(),
     createAsset(type: any, dataFormat: string, data: Uint8Array) {
         const asset = { assetType: type, dataFormat, data, assetId: createHash('md5').update(data).digest('hex'), decodeText: () => new TextDecoder().decode(data) };
-        this.stored.set(asset.assetId, asset);
         return asset;
+    },
+    // As in the app: an asset can only be loaded once it has been stored.
+    builtinHelper: {
+        _store(assetType: any, dataFormat: string, data: Uint8Array, assetId: string) {
+            storage.stored.set(assetId, { assetType, dataFormat, data, assetId, decodeText: () => new TextDecoder().decode(data) });
+        },
     },
     load(_type: any, id: string) { return Promise.resolve(this.stored.get(id) ?? null); },
 };
@@ -354,4 +359,84 @@ test('sounds, sprites and files: add, refuse, undo', async () => {
     } finally {
         await rm(dir, { recursive: true });
     }
+});
+
+// A custom block as people make them: a lone % in a label, two arguments called the same, an
+// empty boolean slot in front of filled ones.
+const MIX = 'mix ( first: %s 50% | when: %b ) %s last one: %s';
+const MIX_CODE = [
+    `define(${JSON.stringify(MIX)}, { warp: true }, (first, when, x, x_2 /* "x" */) => {\n  say(first);\n});`,
+    `whenFlagClicked(() => {\n  call(${JSON.stringify(MIX)}, 1, undefined, 3, 4);\n  say("after");\n});`,
+];
+
+async function withMix() {
+    const p = await open(TEMPLATE);
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: MIX_CODE.map((code) => ({ code })) });
+    const scripts = await p.scripts('Sprite1');
+    const definition = scripts.find((s) => s.code.includes('define('))!;
+    const caller = scripts.find((s) => !s.code.includes('define('))!;
+    /** What each argument of the call holds, in the order of the definition. */
+    const passed = () => {
+        const blocks: any[] = Object.values(p.target('Sprite1').blocks._blocks);
+        const call = blocks.find((b) => b.opcode === 'procedures_call');
+        const ids = JSON.parse(blocks.find((b) => b.opcode === 'procedures_prototype').mutation.argumentids);
+        assert.equal(new Set(ids).size, ids.length);
+        return ids.map((id: string) => {
+            const input = call.inputs[id];
+            return input ? p.target('Sprite1').blocks.getBlock(input.block).fields.TEXT?.value ?? p.target('Sprite1').blocks.getBlock(input.block).fields.NUM.value : null;
+        }).map((v: any) => (v === null ? null : String(v)));
+    };
+    return { ...p, definition, caller, passed };
+}
+
+test('an empty argument keeps its place, so the ones after it do not move', async () => {
+    const p = await withMix();
+    assert.deepEqual(p.passed(), ['1', null, '3', '4']);
+    assert.match(p.caller.code, /, 1, undefined, 3, 4\)/);
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.caller.id, rev: p.caller.rev, code: p.caller.code.replace('after', 'later') }] });
+    assert.deepEqual(p.passed(), ['1', null, '3', '4']);
+});
+
+test('a call that leaves an argument out, or fills a boolean slot with a number, is refused', async () => {
+    const p = await withMix();
+    const before = JSON.stringify(p.target('Sprite1').blocks._blocks);
+    const refused = async (from: string, to: string, message: RegExp) => {
+        const code = p.caller.code.replace(from, to);
+        assert.notEqual(code, p.caller.code);
+        await assert.rejects(p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.caller.id, rev: p.caller.rev, code }] }), (e) => {
+            assert.match(describeError(e), /line \d/);
+            assert.match(describeError(e), message);
+            return true;
+        });
+        assert.equal(JSON.stringify(p.target('Sprite1').blocks._blocks), before);
+    };
+    await refused('1, undefined, 3, 4', '1, 3, 4', /passes 3 argument\(s\) but the block takes 4: first, when \(boolean\), x, x#2.*undefined/);
+    await refused('1, undefined, 3, 4', '1, undefined, 3, 4, 5', /passes 5/);
+    await refused('1, undefined, 3, 4', '1, 3, 4, undefined', /argument 2 .* takes only a boolean block/);
+    await refused('undefined', 'add(1, 2)', /takes only a boolean block/);
+    await refused('say("after");', 'ifThen(1, () => {\n    say("x");\n  });', /takes only a boolean block/);
+    // What the editor does accept there.
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.caller.id, rev: p.caller.rev, code: p.caller.code.replace('undefined', 'equals(1, 1)') }] });
+});
+
+test('calls elsewhere follow an edited definition, or the edit says which scripts it would break', async () => {
+    const p = await withMix();
+    const edit = (code: string) => p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.definition.id, rev: p.definition.rev, code }] });
+    await assert.rejects(edit(p.definition.code.replace('last one', 'last')), (e) => describeError(e).includes(`script ${p.caller.id} still calls`));
+    await edit(p.definition.code.replace('(first,', '(tint,').replace('say(first)', 'say(tint)'));
+    assert.deepEqual(p.passed(), ['1', null, '3', '4']);
+    assert.match(await p.use('read_scripts', { sprite: 'Sprite1' }), /say\(tint\)[\s\S]*undefined, 3, 4\)|undefined, 3, 4\)[\s\S]*say\(tint\)/);
+});
+
+test('a custom block that returns a value stays pluggable through an edit', async () => {
+    const p = await open(TEMPLATE);
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [
+        { code: 'define("double %s", (n) => {\n  returnValue(multiply(n, 2));\n});' },
+        { code: 'whenFlagClicked(() => {\n  say(call("double %s", 21));\n  ifThen(call("double %s", 1), () => {\n    show();\n  });\n  call("double %s", 3);\n});' },
+    ] });
+    const returns = () => Object.values<any>(p.target('Sprite1').blocks._blocks).filter((b) => b.opcode === 'procedures_call').map((b) => String(b.mutation.return ?? '')).sort();
+    assert.deepEqual(returns(), ['', '1', '2']);
+    const caller = (await p.scripts('Sprite1')).find((s) => s.code.includes('21'))!;
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: caller.id, rev: caller.rev, code: caller.code.replace('21', '22') }] });
+    assert.deepEqual(returns(), ['', '1', '2']);
 });

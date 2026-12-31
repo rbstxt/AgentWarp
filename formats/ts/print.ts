@@ -273,16 +273,16 @@ function printGeneric(b: Block, specKnown: boolean, scope: ProcScope, indent: st
 }
 
 function callArgOrder(b: Block): string[] {
-    const names = b.proc?.argumentnames ?? [];
     const keys = Object.keys(b.inputs);
-    const ordered = names.filter((n) => keys.includes(n));
+    // Arguments are positional: an empty one has to be printed too, or the ones after it move up.
+    const ordered = [...(b.args ?? [])];
     for (const k of keys) if (!ordered.includes(k)) ordered.push(k);
     return ordered;
 }
 
 function printCall(b: Block, scope: ProcScope, indent: string): string {
     const proccode = b.proc?.proccode ?? '';
-    const args = callArgOrder(b).map((k) => printInputValue(b.opcode, k, b.inputs[k], scope, false, indent));
+    const args = callArgOrder(b).map((k) => (b.inputs[k] ? printInputValue(b.opcode, k, b.inputs[k], scope, false, indent) : 'undefined'));
     return `call(${q(proccode)}${args.length > 0 ? ', ' + args.join(', ') : ''})`;
 }
 
