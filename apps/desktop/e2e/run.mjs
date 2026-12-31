@@ -73,8 +73,9 @@ const env = {
   AGENTWARP_LIVE_FILE: path.join(temporary, 'live.json'),
   LANG: 'en_US.UTF-8'
 };
+// CI has no GPU: draw with SwiftShader.
 const electron = require('electron');
-const app = await _electron.launch({executablePath: electron, args: ['src-main/entrypoint.js'], cwd: root, env});
+const app = await _electron.launch({executablePath: electron, args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', 'src-main/entrypoint.js'], cwd: root, env});
 const page = await app.firstWindow();
 page.on('pageerror', (error) => console.error('page error:', error));
 const mcp = startMcp({
@@ -190,7 +191,28 @@ try {
     assert.ok(edit.ok, edit.text);
     await until('the new text', async () => (await canvasText()).includes('from the agent'));
     assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
+    await sleep(500);
     screenshot('4-agent-edit');
+    // The undo button is showing now. It must not push the column wider, not even next to a small stage.
+    const undo = '[data-agentwarp-undo]';
+    const widths = async () => {
+      const shown = (await box('.injectionDiv')).width;
+      await page.evaluate((s) => { document.querySelector(s).style.display = 'none'; }, undo);
+      const without = (await box('.injectionDiv')).width;
+      await page.evaluate((s) => { document.querySelector(s).style.display = ''; }, undo);
+      return [shown, without];
+    };
+    const large = await widths();
+    assert.equal(large[0], large[1]);
+    const stageSize = await page.getAttribute('button[title^="Switch to"][aria-pressed="true"]', 'title');
+    await page.click('button[title="Switch to small stage"]');
+    await until('the small stage', async () => (await widths())[1] > large[1]);
+    const small = await widths();
+    assert.equal(small[0], small[1]);
+    await sleep(500);
+    screenshot('4-small-stage');
+    await page.click(`button[title="${stageSize}"]`);
+    await until('the large stage', async () => (await widths())[1] === large[1]);
   });
 
   await step('a running project keeps running through an edit, with its timer', async () => {

@@ -3,6 +3,14 @@
   flex-direction: column;
 }
 
+/* Neither box may ask for width: the column is as wide as the stage, and any more would come out of
+   the code area. */
+.bar,
+.host {
+  width: 0;
+  min-width: 100%;
+}
+
 .bar {
   display: flex;
   flex: 0 0 auto;
@@ -18,6 +26,7 @@
 }
 
 .bar button {
+  flex: 0 0 auto;
   height: 26px;
   margin: 0;
   padding: 0 12px;
@@ -54,6 +63,8 @@
 }
 
 .bar .action {
+  flex: 0 1 auto;
+  min-width: 26px;
   padding: 0 8px;
   overflow: hidden;
   text-overflow: ellipsis;
