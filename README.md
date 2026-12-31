@@ -30,8 +30,8 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
 ### 使い始める
 
 1. [T3 Code](https://github.com/pingdotgg/t3code) を入れて起動しておきます。
-2. AgentWarp を入れます。[Releases](https://github.com/rbstxt/AgentWarp/releases) にまだない場合は、
-   [CI](https://github.com/rbstxt/AgentWarp/actions/workflows/ci.yml) の実行結果の Artifacts から取得できます。
+2. [Releases](https://github.com/rbstxt/AgentWarp/releases) から AgentWarp を入れます。macOS（Apple シリコン）、
+   Windows（x64）、Linux（x64）版があります。
    署名と公証はまだありません。macOS は初回だけ「システム設定 > プライバシーとセキュリティ」から開く許可が必要です。
    Windows で SmartScreen が出たら「詳細情報 > 実行」を選びます。
 3. ステージの下の「T3」タブで「接続する」を押します。自動でつながらないときは、T3 Code の設定で作った
@@ -134,8 +134,8 @@ AgentWarp is a desktop app: TurboWarp's editor with [T3 Code](https://github.com
 ### Getting started
 
 1. Install [T3 Code](https://github.com/pingdotgg/t3code) and start it.
-2. Install AgentWarp from [Releases](https://github.com/rbstxt/AgentWarp/releases), or from the artifacts of a
-   [CI run](https://github.com/rbstxt/AgentWarp/actions/workflows/ci.yml) if there is no release yet. The app
+2. Install AgentWarp from [Releases](https://github.com/rbstxt/AgentWarp/releases), for macOS (Apple silicon),
+   Windows (x64) or Linux (x64). The app
    is not signed or notarized: on macOS, allow it once in System Settings > Privacy & Security; if Windows
    SmartScreen warns, choose More info > Run anyway.
 3. In the "T3" tab under the stage, press Connect. If that does not work by itself, enter a pairing code made
