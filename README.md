@@ -20,6 +20,10 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
   スクロール位置やタイマーは変わらず、実行中のスクリプトも止まりません（変更は次にそのスクリプトが始まるときから有効）。
 - **エージェントが自分で試せます**：キー操作、クリック、ドラッグ、質問への回答をしながら、変数や位置の変化を記録し、
   ステージの画像も見ます。一時停止して中の値を調べることもできます。音（WAV / MP3）、画像、スプライトの追加もできます。
+- **作品まわりの操作もできます**：スクリプトの位置、コメント（ブロック付き・独立）、変数やリストのモニター（表示・スタイル・位置）、
+  FPS・ターボモード・ユーザー名などの設定、デバッガー（ログ・ブレークポイント・1ブロックずつ実行）、拡張機能の追加と更新。
+  公式ギャラリー以外の拡張機能は、TurboWarp の確認画面で許可したときだけ読み込まれます。
+- **T3 を大きく表示できます**：タブの右の「⤢」で、メニューバーより下の全体に広がります。「⤡」で元に戻ります。
 - **自分の編集が優先されます**：エージェントが読んだ後に自分が変えたスクリプトは上書きされません。
   「↶ AIの編集」ボタンは、エージェントの変更だけを元に戻します。
 
@@ -39,6 +43,7 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
 
 ### 制限
 
+- 拡張機能の追加と更新は「↶ AIの編集」では戻せません。
 - T3 Code の自動接続は、`t3` コマンドと起動中の T3 Code のバージョンが同じときだけ使えます。
 - Linux の AppImage は起動のたびに場所が変わるため、コピーした MCP 設定が次回使えません。`.tar.gz` 版を使うか、
   このリポジトリの `bin/agentwarp mcp` を登録してください。
@@ -118,6 +123,11 @@ AgentWarp is a desktop app: TurboWarp's editor with [T3 Code](https://github.com
 - **Agents try out their work.** They press keys, click, drag and answer questions while recording variables and
   positions, and look at the stage. They can pause the project to inspect it, and add sounds (WAV, MP3), images and
   sprites.
+- **They handle the rest of the project too.** Script positions, comments (on blocks or on their own), variable and
+  list monitors (visibility, style, position), settings such as FPS, turbo mode and the username, the debugger (logs,
+  breakpoints, single steps), and adding or updating extensions. An extension from outside the official gallery loads
+  only if you allow it in TurboWarp's own dialog.
+- **T3 can fill the window.** "⤢" next to the tabs spreads it over everything below the menu bar; "⤡" puts it back.
 - **Your edits win.** A script you changed after the agent read it is never overwritten. The "↶ AI edits"
   button undoes the agent's changes only.
 
@@ -137,6 +147,7 @@ Then ask for things like "fix the block I selected" or "make this backdrop a nig
 
 ### Limits
 
+- "↶ AI edits" cannot undo adding or updating an extension.
 - Automatic connection needs the `t3` command and the running T3 Code to be the same version.
 - A Linux AppImage runs from a different place each time, so copied MCP settings stop working. Use the
   `.tar.gz`, or register `bin/agentwarp mcp` from this repository.

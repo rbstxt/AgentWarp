@@ -440,3 +440,234 @@ test('a custom block that returns a value stays pluggable through an edit', asyn
     await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: caller.id, rev: caller.rev, code: caller.code.replace('21', '22') }] });
     assert.deepEqual(returns(), ['', '1', '2']);
 });
+
+/** The first edit number in a tool's answer, or the ids and revs of what it lists. */
+const listed = (out: string, kind: string) => [...out.matchAll(new RegExp(`${kind} (\\S+) rev (\\S+)`, 'g'))].map(([, id, rev]) => ({ id, rev }));
+
+test('scripts move with their comments, tidy up, and go back unless the user moved them', async () => {
+    const p = await withScript('// about this\nwhenFlagClicked(() => {\n  say("hello");\n});');
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  hide();\n});' }] });
+    const { blocks, comments } = p.target('Sprite1');
+    const top = blocks.getBlock(p.script.top);
+    const comment: any = Object.values(comments)[0];
+    const [x, y, gap] = [top.x, top.y, comment.x - top.x];
+    await p.use('arrange_scripts', { sprite: 'Sprite1', moves: [{ script: p.script.id, x: 900, y: 50 }] });
+    assert.deepEqual([top.x, top.y, comment.x - top.x], [900, 50, gap]);
+    assert.equal((await p.scripts('Sprite1')).find((s) => s.id === p.script.id)!.rev, p.script.rev, 'moving is no edit');
+    assert.match(await p.use('read_scripts', { sprite: 'Sprite1' }), /at 900,50 size \d+x\d+/);
+    await p.use('undo_edit');
+    assert.deepEqual([top.x, top.y, comment.x - top.x], [x, y, gap]);
+
+    assert.match(await p.use('arrange_scripts', { sprite: 'Sprite1', tidy: true }), /Moved 2 scripts/);
+    top.x = 555;
+    const other = (await p.scripts('Sprite1')).find((s) => s.id !== p.script.id)!;
+    await p.use('undo_edit');
+    assert.equal(top.x, 555, 'where the user put it');
+    assert.ok(blocks.getBlock(other.top));
+    await p.use('arrange_scripts', { sprite: 'Sprite1', moves: [{ script: p.script.id, x: 1, y: 2 }] });
+    top.x = 3;
+    await assert.rejects(p.use('undo_edit'), { code: 'conflict' });
+    await assert.rejects(p.use('arrange_scripts', { sprite: 'Sprite1', moves: [{ script: 'a1', x: 1, y: 2 }] }), { code: 'no-script' });
+});
+
+test('comments on their own and on blocks: add, change, conflict, delete, undo', async () => {
+    const p = await withScript();
+    const { comments } = p.target('Sprite1');
+    const out = await p.use('edit_comments', { sprite: 'Sprite1', edits: [{ text: 'TODO\nジャンプ' }, { text: 'second' }, { text: 'greets', script: p.script.id }] });
+    const [free, second, attached] = Object.values<any>(comments).sort((a, b) => ['TODO\nジャンプ', 'second', 'greets'].indexOf(a.text) - ['TODO\nジャンプ', 'second', 'greets'].indexOf(b.text));
+    assert.equal(attached.blockId, p.script.top);
+    assert.equal(p.target('Sprite1').blocks.getBlock(p.script.top).comment, attached.id);
+    assert.ok(Math.abs(free.x - second.x) >= 200 || Math.abs(free.y - second.y) >= 200, 'they do not cover each other');
+    assert.equal(listed(out, 'comment').length, 3);
+    const read = await p.use('read_scripts', { sprite: 'Sprite1' });
+    assert.match(read, /\/\/ greets\n[\s\S]*whenFlagClicked/);
+    const [, id, rev] = /comment (\S+) rev (\S+) .*\nTODO\nジャンプ/.exec(read)!;
+    const note = { id, rev };
+
+    // Moving it is not a conflict; writing in it is.
+    comments[free.id].x = 5;
+    await p.use('edit_comments', { sprite: 'Sprite1', edits: [{ comment: note.id, rev: note.rev, text: 'done', minimized: true }] });
+    assert.deepEqual([comments[free.id].text, comments[free.id].x, comments[free.id].minimized], ['done', 5, true]);
+    comments[free.id].x = 77;
+    await p.use('undo_edit');
+    assert.deepEqual([comments[free.id].text, comments[free.id].x], ['TODO\nジャンプ', 77]);
+    comments[free.id].text = 'by hand';
+    await assert.rejects(p.use('edit_comments', { sprite: 'Sprite1', edits: [{ comment: note.id, rev: note.rev, text: null }] }), (e: any) => e.code === 'conflict' && /by hand/.test(e.message));
+    await assert.rejects(p.use('undo_edit'), { code: 'conflict' });
+
+    // The comment of a block goes by the rev of its script, which is what agents see.
+    const [script] = await p.scripts('Sprite1');
+    const label = /@(c\d+)/.exec(script.code)![1];
+    const deleted = await p.use('edit_comments', { sprite: 'Sprite1', edits: [{ comment: label, rev: script.rev, text: null }] });
+    assert.equal(comments[attached.id], undefined);
+    assert.equal(p.target('Sprite1').blocks.getBlock(p.script.top).comment, undefined);
+    assert.equal(listed(deleted, 'script').length, 1);
+    await p.use('undo_edit');
+    assert.equal(comments[attached.id].text, 'greets');
+});
+
+test('monitors: show, style, move, hide, undo', async () => {
+    const p = await withScript();
+    const state = p.vm.runtime._monitorState;
+    await p.use('create_variable', { name: 'score' });
+    await p.use('create_variable', { name: 'hp', sprite: 'Sprite1' });
+    await p.use('create_variable', { name: 'items', list: true });
+    const shown = JSON.parse((await p.use('monitors', { changes: [
+        { name: 'score', mode: 'slider', sliderMin: 1, sliderMax: 9, x: 10, y: 20 },
+        { name: 'Sprite1.hp', mode: 'large' }, { name: 'items', x: 300, y: 5, width: 120, height: 150 }, { name: 'timer' }, { name: 'Sprite1.costume' },
+    ] })).replace(/^.*\n/, ''));
+    assert.deepEqual(shown.monitors.map((m: any) => m.name), ['score', 'Sprite1.hp', 'items', 'timer', 'Sprite1.costume']);
+    p.target('Sprite1').lookupVariableByNameAndType('hp', '').value = 42;
+    p.vm.runtime._step();
+    p.vm.runtime._step();
+    const record = (name: string) => [...state.valueSeq()].find((m: any) => Object.values(m.params ?? {}).includes(name)) as any;
+    assert.equal(String(record('hp').value), '42', 'it shows the sprite\'s own variable');
+    assert.deepEqual([record('score').mode, record('score').sliderMax, record('score').x], ['slider', 9, 10]);
+    assert.equal(record('items').width, 120);
+
+    await assert.rejects(p.use('monitors', { changes: [{ name: 'score', visible: false }, { name: 'items', mode: 'slider' }] }), { code: 'bad-monitor' });
+    assert.equal(record('score').visible, true, 'all or nothing');
+    await p.use('monitors', { changes: [{ name: 'score', x: 99 }] });
+    await p.use('undo_edit');
+    assert.deepEqual([record('score').x, record('score').y], [10, 20]);
+    record('score').visible = false;
+    await assert.rejects(p.use('undo_edit'), { code: 'conflict' });
+    record('score').visible = true;
+    await p.use('undo_edit');
+    assert.ok([...state.valueSeq()].every((m: any) => !m.visible));
+    // They are saved with the project.
+    await p.use('monitors', { changes: [{ name: 'timer' }] });
+    assert.ok(sb3.serialize(p.vm.runtime).monitors.some((m: any) => m.opcode === 'sensing_timer' && m.visible));
+});
+
+test('settings: change, save in the project, undo', async () => {
+    const p = await withScript();
+    const { runtime } = p.vm;
+    const before = JSON.parse(await p.use('settings')).settings;
+    assert.deepEqual([before.framerate, before.turbo, before.cloneLimit, before.stageWidth], [30, false, 300, 480]);
+    await p.use('settings', { changes: { framerate: 60, turbo: true, cloneLimit: 'infinite', removeFencing: true, stageWidth: 640, username: 'tester' }, save: true });
+    assert.deepEqual([runtime.frameLoop.framerate, runtime.turboMode, runtime.runtimeOptions.maxClones, runtime.runtimeOptions.fencing, runtime.stageWidth], [60, true, Infinity, false, 640]);
+    assert.equal(runtime.ioDevices.userData.getUsername(), 'tester');
+    const saved = runtime.findProjectOptionsComment();
+    assert.match(saved.text, /"framerate":60/);
+    assert.doesNotMatch(saved.text, /tester/);
+    await p.use('undo_edit');
+    assert.deepEqual(JSON.parse(await p.use('settings')).settings, before);
+    assert.equal(runtime.findProjectOptionsComment(), null);
+    for (const changes of [{ framerate: 1000 }, { turbo: 'yes' }, { username: 'a b' }, { speed: 1 }]) await assert.rejects(p.use('settings', { changes }), { code: 'bad-setting' });
+});
+
+/** What the debugger addon does when it starts. */
+function addDebugger(p: any) {
+    const heard: any[] = [];
+    for (const [name, args] of [['\u200B\u200Blog\u200B\u200B %s', ['content']], ['\u200B\u200Bwarn\u200B\u200B %s', ['content']], ['\u200B\u200Berror\u200B\u200B %s', ['content']], ['\u200B\u200Bbreakpoint\u200B\u200B', []]] as any) {
+        p.vm.addAddonBlock({ procedureCode: name, arguments: args, callback: (a: any) => heard.push([name, a.content]) });
+    }
+    return heard;
+}
+
+test('debugger: agents write its blocks and read what they log', async () => {
+    const p = await withScript();
+    const heard = addDebugger(p);
+    const code = 'whenFlagClicked(() => {\n  repeat(3, () => {\n    call("debugger: log %s", xPosition());\n  });\n  call("debugger: error %s", "stop");\n  call("debugger: breakpoint");\n});';
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code }] });
+    const mine = (await p.scripts('Sprite1')).find((s) => s.code.includes('debugger'))!;
+    assert.match(mine.code, /call\("debugger: log %s", xPosition\(\)\)/);
+    assert.ok(Object.values<any>(p.target('Sprite1').blocks._blocks).some((b) => b.mutation?.proccode === '\u200B\u200Blog\u200B\u200B %s' && b.mutation.argumentids === '["arg0"]'));
+    // Writing it back changes nothing, like any script.
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: mine.id, rev: mine.rev, code: mine.code.replace('"stop"', '"halt"') }] });
+    p.vm.greenFlag();
+    for (let i = 0; i < 8; i++) p.vm.runtime._step();
+    const out = await p.use('debugger', { action: 'logs' });
+    assert.match(out, /"type":"log","text":"0"/);
+    assert.match(out, /"count":3/);
+    assert.match(out, /"type":"error","text":"halt"/);
+    assert.match(out, /"type":"breakpoint"/);
+    assert.equal(heard.length, 5, 'the debugger window gets them as well');
+    const { next } = JSON.parse(out.split('\n')[0]);
+    assert.match(await p.use('debugger', { action: 'logs', since: next }), /No logs/);
+    await assert.rejects(p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  call("debugger: log %s");\n});' }] }), /passes 0 argument/);
+    await assert.rejects(p.use('debugger', { action: 'step' }), { code: 'no-debugger' });
+});
+
+/** Stands in for the browser half of loading: runs the code and registers what it makes, as the VM does. */
+function browserLoads(p: any, asked: string[], allow = () => true) {
+    const manager = p.vm.extensionManager;
+    manager.securityManager.canLoadExtensionFromProject = async (url: string) => { asked.push(url); return allow(); };
+    manager.loadExtensionURL = async (url: string) => {
+        if (manager.isBuiltinExtension(url)) return manager.loadExtensionIdSync(url);
+        if (manager.isExtensionURLLoaded(url)) return;
+        const made: any[] = [];
+        new Function('Scratch', decodeURIComponent(url.slice(url.indexOf(',') + 1)))({ extensions: { register: (e: any) => made.push(e) } });
+        const worker = manager.nextExtensionWorker++;
+        for (const extension of made) {
+            const name = `unsandboxed.${worker}.${extension.getInfo().id}`;
+            const dispatch = require('scratch-vm/src/dispatch/central-dispatch');
+            dispatch.setServiceSync(name, extension);
+            manager.registerExtensionServiceSync(name);
+            manager._loadedExtensions.set(extension.getInfo().id, name);
+        }
+        manager.workerURLs[worker] = url;
+    };
+}
+
+const EXTENSION = (factor: number, extra = '') => `Scratch.extensions.register(new class {
+  getInfo () { return {id: 'e2ecalc', name: 'Calc', blocks: [
+    {opcode: 'times', blockType: 'reporter', text: 'scale [N] by [MODE]', arguments: {N: {type: 'number', defaultValue: 5}, MODE: {type: 'string', menu: 'modes'}}},
+    {opcode: 'both', blockType: 'conditional', text: 'do', branchCount: 1},
+    ${extra}
+  ], menus: {modes: {acceptReporters: true, items: ['a', 'b']}}}; }
+  times ({N, MODE}) { return N * ${factor} + MODE; }
+  both () { return true; }
+  old () {}
+}());`;
+
+test('extensions: add your own, use its blocks, load a new version, ask the user every time', async () => {
+    const p = await withScript();
+    const asked: string[] = [];
+    let allowed = false;
+    browserLoads(p, asked, () => allowed);
+    const folder = await mkdtemp(join(tmpdir(), 'agentwarp-'));
+    const file = join(folder, 'calc.js');
+    try {
+        await writeFile(file, EXTENSION(2, "{opcode: 'old', blockType: 'command', text: 'old'},"));
+        await assert.rejects(p.use('add_extension', { file }), { code: 'denied' });
+        assert.equal(p.vm.runtime._blockInfo.some((c: any) => c.id === 'e2ecalc'), false);
+        allowed = true;
+        const added = await p.use('add_extension', { file });
+        assert.match(added, /Added Calc \(e2ecalc\)/);
+        assert.match(added, /block\("e2ecalc_times", \{ inputs: \{ "N": 5, "MODE": "" \} \}\)/);
+
+        const code = 'whenFlagClicked(() => {\n  block("e2ecalc_both", { inputs: { "SUBSTACK": () => {\n    say(block("e2ecalc_times", { inputs: { "N": 21, "MODE": "b" } }));\n  } } });\n  block("e2ecalc_old");\n});';
+        await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code }] });
+        const mine = (await p.scripts('Sprite1')).find((s) => s.code.includes('e2ecalc'))!;
+        assert.match(mine.code, /block\("e2ecalc_times", \{ inputs: \{ "N": 21, "MODE": "b" \} \}\)/);
+        const menu: any = Object.values<any>(p.target('Sprite1').blocks._blocks).find((b) => b.opcode === 'e2ecalc_menu_modes');
+        assert.deepEqual([menu.shadow, menu.fields.modes.value], [true, 'b']);
+        await assert.rejects(p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: mine.id, rev: mine.rev, code: mine.code.replace('"b"', '"zzz"') }] }), /zzz/);
+        const says: string[] = [];
+        p.vm.runtime.on('SAY', (_: any, __: string, what: string) => says.push(String(what)));
+        const run = () => { p.vm.greenFlag(); for (let i = 0; i < 3; i++) p.vm.runtime._step(); return says.at(-1); };
+        assert.equal(run(), '42b');
+
+        await writeFile(file, EXTENSION(3));
+        const updated = await p.use('add_extension', { file });
+        assert.match(updated, /Updated Calc/);
+        assert.match(updated, /Sprite1 still uses e2ecalc_old/);
+        assert.equal(p.vm.runtime._blockInfo.filter((c: any) => c.id === 'e2ecalc').length, 1);
+        assert.equal(run(), '63b');
+        assert.equal(asked.length, 3, 'new code is a new question');
+
+        // The project carries the new version.
+        const url = p.vm.extensionManager.getExtensionURLs().e2ecalc;
+        assert.match(decodeURIComponent(url), /N \* 3/);
+        assert.match(await p.use('extensions'), /"custom code"[\s\S]*e2ecalc_times/);
+        assert.match(await p.use('add_extension', { extension: 'pen' }), /Pen/);
+        for (const extension of ['http://localhost:8000/x.js', 'http://']) await assert.rejects(p.use('add_extension', { extension }), { code: 'bad-extension' });
+        await writeFile(file, 'throw new Error("broken")');
+        await assert.rejects(p.use('add_extension', { file }), /broken/);
+        assert.equal(run(), '63b', 'the version that worked stays');
+    } finally {
+        await rm(folder, { recursive: true });
+    }
+});

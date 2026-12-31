@@ -11,101 +11,20 @@
 //  - Agent edits are kept in a journal of their own. undo() puts back exactly what the agent
 //    changed, and only where nobody has edited it since.
 //
-// This module has no imports, so it runs under plain Node in the tests.
+// Nothing here imports a package, so all of it runs under plain Node in the tests.
+
+import {
+  LiveError, canonical, clone, commentRev, cutScript, has, hash, isTop, reachable, scriptRev, setTopPosition, topPosition, wait
+} from './live-util.mjs';
+import {workspaceMethods} from './live-workspace.mjs';
+import {settingsMethods} from './live-settings.mjs';
+import {extensionMethods} from './live-extensions.mjs';
+import {debugMethods} from './live-debug.mjs';
+
+export {LiveError, hash, reachable, scriptRev};
 
 const ALLOWED_VARIABLE_TYPES = ['', 'list', 'broadcast_msg'];
 const MAX_JOURNAL = 200;
-
-export class LiveError extends Error {
-  constructor (code, message, data) {
-    super(message);
-    this.code = code;
-    this.data = data;
-  }
-}
-
-const has = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
-const clone = (value) => JSON.parse(JSON.stringify(value));
-
-/** JSON with sorted keys, so that key order does not count as a change. */
-const canonical = (value) => {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value && typeof value === 'object') {
-    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
-  }
-  return JSON.stringify(value === undefined ? null : value);
-};
-
-/** cyrb53: a fast 53-bit hash. Detects edits; not a security boundary. */
-export const hash = (text) => {
-  let a = 0xdeadbeef;
-  let b = 0x41c6ce57;
-  for (let i = 0; i < text.length; i++) {
-    const c = text.charCodeAt(i);
-    a = Math.imul(a ^ c, 2654435761);
-    b = Math.imul(b ^ c, 1597334677);
-  }
-  a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
-  b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
-  return ((4294967296 * (2097151 & b)) + (a >>> 0)).toString(36);
-};
-
-/** Ids of the serialized blocks that belong to the script starting at `top`. */
-export const reachable = (blocks, top) => {
-  const seen = new Set();
-  const stack = [top];
-  while (stack.length) {
-    const id = stack.pop();
-    if (typeof id !== 'string' || seen.has(id) || !has(blocks, id)) continue;
-    seen.add(id);
-    const block = blocks[id];
-    if (Array.isArray(block)) continue;
-    stack.push(block.next);
-    for (const input of Object.values(block.inputs || {})) stack.push(input[1], input[2]);
-  }
-  return seen;
-};
-
-const isTop = (block) => Array.isArray(block) || block.topLevel === true;
-
-/** One script of serialized blocks, with the comments attached to it. */
-const cutScript = (blocks, comments, top) => {
-  const script = {top, blocks: {}, comments: {}};
-  for (const id of reachable(blocks, top)) script.blocks[id] = clone(blocks[id]);
-  for (const id of Object.keys(comments)) {
-    if (comments[id].blockId && has(script.blocks, comments[id].blockId)) script.comments[id] = clone(comments[id]);
-  }
-  return script;
-};
-
-/** Revision of a script. Where it sits on the workspace is not part of it. */
-export const scriptRev = (script) => {
-  const blocks = {};
-  for (const id of Object.keys(script.blocks)) {
-    const block = script.blocks[id];
-    if (id !== script.top) {
-      blocks[id] = block;
-    } else if (Array.isArray(block)) {
-      blocks[id] = block.slice(0, 3);
-    } else {
-      blocks[id] = {...block, x: 0, y: 0};
-    }
-  }
-  const comments = Object.keys(script.comments).sort()
-    .map((id) => [script.comments[id].blockId, script.comments[id].text, !!script.comments[id].minimized]);
-  return hash(canonical([script.top, blocks, comments]));
-};
-
-const topPosition = (block) => (Array.isArray(block) ? [block[3], block[4]] : [block.x, block.y]);
-const setTopPosition = (block, [x, y]) => {
-  if (Array.isArray(block)) {
-    block[3] = x;
-    block[4] = y;
-  } else {
-    block.x = x;
-    block.y = y;
-  }
-};
 
 /** Why this text is not acceptable as a costume, or null. */
 export const svgProblem = (svg) => {
@@ -126,8 +45,6 @@ const bytesToBase64 = (bytes) => {
 };
 
 const base64ToBytes = (base64) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
-
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** What the browser calls the keys that have a name. */
 const KEYS = {
@@ -174,7 +91,10 @@ export class LiveEditor {
    * @param {() => object|null} [options.getWorkspace] The main workspace, or null
    * @param {() => string} [options.getTitle] Project title
    * @param {(count: number) => void} [options.onJournal] Called when the number of undoable edits changes
-   * @param {{isPaused: () => boolean, setPaused: (paused: boolean) => void}} [options.pauser] The pause button
+   * @param {{isPaused: () => boolean, setPaused: (paused: boolean) => void, singleStep: () => void}} [options.pauser]
+   *   The debugger's pause and step buttons
+   * @param {object} [options.monitorView] How monitors look on the screen (see index.js)
+   * @param {{get: () => string, set: (name: string) => void}} [options.username]
    * @param {number} [options.busyTimeout] How long to wait for the human to finish a drag, in ms
    */
   constructor (options) {
@@ -186,6 +106,11 @@ export class LiveEditor {
     this.onJournal = options.onJournal || (() => {});
     this.busyTimeout = options.busyTimeout === undefined ? 8000 : options.busyTimeout;
     this.pauser = options.pauser || null;
+    this.monitorView = options.monitorView || {size: () => null, settle: async () => {}, move: () => {}};
+    this.username = options.username || {
+      get: () => this.vm.runtime.ioDevices.userData.getUsername(),
+      set: (username) => this.vm.postIOData('userData', {username})
+    };
     this.journal = [];
     this.nextEntry = 1;
     this.question = null;
@@ -198,11 +123,14 @@ export class LiveEditor {
       this.problems.push({sprite: target && target.getName ? target.getName() : null, error: String(error)});
       this.problems = this.problems.slice(-20);
     });
+    this._watchDebugger();
     this.newSession();
     this.queue = Promise.resolve();
     this.vm.runtime.on('PROJECT_LOADED', () => {
       this.question = null;
       this.problems = [];
+      this.logs = [];
+      this.extensionLoad = null;
       this.newSession();
       this._setJournal([]);
     });
@@ -216,6 +144,11 @@ export class LiveEditor {
   _setJournal (journal) {
     this.journal = journal;
     this.onJournal(journal.length);
+  }
+
+  _pushJournal (entry) {
+    this._setJournal([...this.journal, entry].slice(-MAX_JOURNAL));
+    return entry.id;
   }
 
   /** Entry point: one method call from an agent. Calls run one at a time. */
@@ -234,7 +167,15 @@ export class LiveEditor {
       inspect: () => this.inspect(params),
       play: () => this.play(params),
       control: () => this.control(params),
-      stageImage: () => this.stageImage()
+      stageImage: () => this.stageImage(),
+      arrange: () => this.arrange(params),
+      monitors: () => this.monitors(),
+      setMonitors: () => this.setMonitors(params),
+      settings: () => this.settings(),
+      setSettings: () => this.setSettings(params),
+      extensions: () => this.extensions(params),
+      loadExtension: () => this.loadExtension(params),
+      debug: () => this.debug(params)
     };
     const run = async () => {
       if (!has(METHODS, method)) throw new LiveError('unknown-method', `unknown method ${method}`);
@@ -393,7 +334,10 @@ export class LiveEditor {
       // Other sprites are only named: enough to check references to them.
       others: this._originals().filter((t) => t !== target && t !== stage).map(describe),
       revs,
-      agentRevs: this._agentRevs(target.id)
+      commentRevs: Object.fromEntries(Object.entries(serialized.comments).map(([id, c]) => [id, commentRev(c)])),
+      agentRevs: this._agentRevs(target.id),
+      extensionBlocks: this._extensionBlocks(),
+      addonBlocks: this._addonBlocks()
     };
   }
 
@@ -498,20 +442,9 @@ export class LiveEditor {
       }
     }
 
-    this._checkDrawable(target, ops);
-
-    const variables = (params.variables || []).map((v) => this._createVariable(v)).filter(Boolean);
-    const problem = this._patch(target, ops);
-    if (problem) {
-      // Never leave the user with blocks they cannot see.
-      this._patch(target, ops.map((op) => ({
-        remove: op.add ? this._script(target, op.add.top, this._serialized(target)) : null,
-        add: op.remove
-      })), false);
-      this._removeUnusedVariables(variables);
-      this._reloadWorkspace();
-      throw new LiveError('not-drawable', `The editor could not draw these blocks, so the edit was taken back: ${problem.message}`);
-    }
+    const typing = this._typingComment();
+    if (typing && ops.some((op) => op.remove && has(op.remove.comments, typing))) this._refuseTyping();
+    const variables = this._commit(target, ops, params.variables);
     const after = this._serialized(target);
     const entry = {
       id: this.nextEntry++,
@@ -524,13 +457,31 @@ export class LiveEditor {
         after: op.add ? {top: op.add.top, rev: scriptRev(this._script(target, op.add.top, after))} : null
       }))
     };
-    this._setJournal([...this.journal, entry].slice(-MAX_JOURNAL));
+    this._pushJournal(entry);
     return {
       session: this.session,
       edit: entry.id,
       running: this._running(),
       scripts: entry.ops.map((op) => op.after)
     };
+  }
+
+  /** Put these scripts in place, or throw and leave everything as it was. Returns the variables it created. */
+  _commit (target, ops, newVariables = []) {
+    this._checkDrawable(target, ops);
+    const variables = newVariables.map((v) => this._createVariable(v)).filter(Boolean);
+    const problem = this._patch(target, ops);
+    if (problem) {
+      // Never leave the user with blocks they cannot see.
+      this._patch(target, ops.map((op) => ({
+        remove: op.add ? this._script(target, op.add.top, this._serialized(target)) : null,
+        add: op.remove
+      })), false);
+      this._removeUnusedVariables(variables);
+      this._reloadWorkspace();
+      throw new LiveError('not-drawable', `The editor could not draw these blocks, so the edit was taken back: ${problem.message}`);
+    }
+    return variables;
   }
 
   /**
@@ -633,13 +584,7 @@ export class LiveEditor {
           const block = Blockly.Xml.domToBlock(dom, workspace);
           const x = Number(dom.getAttribute('x')) || 0;
           block.moveBy(workspace.RTL ? workspace.getWidth() - x : x, Number(dom.getAttribute('y')) || 0);
-          // Moving the script moved its comments along; put them back where they belong.
-          for (const child of block.getDescendants(false)) {
-            const comment = child.comment && target.comments[child.comment.id];
-            if (!comment || !child.comment.moveTo || typeof comment.x !== 'number') continue;
-            const left = workspace.RTL ? workspace.getWidth() - comment.x - child.comment.getBubbleSize().width : comment.x;
-            child.comment.moveTo(left, comment.y);
-          }
+          this._placeComments(target, block);
         }
       }
       if (selected && !Blockly.selected) {
@@ -706,7 +651,7 @@ export class LiveEditor {
     const variable = this._createVariable({targetId: target.id, id: params.id, name: params.name, type});
     this.vm.runtime.emitProjectChanged();
     const entry = {id: this.nextEntry++, kind: 'variable', label: `Created ${params.name}`, targetId: target.id, variables: [variable], ops: []};
-    this._setJournal([...this.journal, entry].slice(-MAX_JOURNAL));
+    this._pushJournal(entry);
     return {session: this.session, edit: entry.id, scope: target.isStage ? 'global' : target.getName()};
   }
 
@@ -810,7 +755,7 @@ export class LiveEditor {
     }
     Object.assign(entry, {id: this.nextEntry++, targetId: target.id, afterRev: entry.costume.assetId, variables: [], ops: []});
     this._costumesChanged();
-    this._setJournal([...this.journal, entry].slice(-MAX_JOURNAL));
+    this._pushJournal(entry);
     return {session: this.session, edit: entry.id, costume: entry.costume.name, rev: entry.afterRev};
   }
 
@@ -843,8 +788,7 @@ export class LiveEditor {
   _journalAsset (entry) {
     Object.assign(entry, {id: this.nextEntry++, variables: [], ops: []});
     this._costumesChanged();
-    this._setJournal([...this.journal, entry].slice(-MAX_JOURNAL));
-    return entry.id;
+    return this._pushJournal(entry);
   }
 
   async addBitmap (params) {
@@ -940,7 +884,11 @@ export class LiveEditor {
     const refuse = () => {
       throw new LiveError('conflict', `"${entry.label}" was changed again after the agent's edit, so undoing it would lose that work. Nothing was changed.`);
     };
-    if (entry.kind === 'costume') {
+    if (entry.kind === 'monitors') {
+      await this._undoMonitors(entry, refuse);
+    } else if (entry.kind === 'settings') {
+      this._undoSettings(entry, target, refuse);
+    } else if (entry.kind === 'costume') {
       const index = target.getCostumes().indexOf(entry.costume);
       if (index === -1 || entry.costume.assetId !== entry.afterRev) refuse();
       if (entry.before) {
@@ -966,7 +914,16 @@ export class LiveEditor {
         if (op.after && (!current || scriptRev(current) !== op.after.rev)) refuse();
         const back = op.before ? clone(op.before) : null;
         // The user may have moved the script: put the old contents where it is now.
-        if (back && current) setTopPosition(back.blocks[back.top], topPosition(current.blocks[current.top]));
+        if (back && current) {
+          const [fromX, fromY] = topPosition(back.blocks[back.top]);
+          const [x, y] = topPosition(current.blocks[current.top]);
+          setTopPosition(back.blocks[back.top], [x, y]);
+          for (const comment of Object.values(back.comments)) {
+            if (typeof comment.x !== 'number') continue;
+            comment.x += x - fromX;
+            comment.y += y - fromY;
+          }
+        }
         return {remove: current, add: back};
       });
       const freed = new Set();
@@ -974,7 +931,9 @@ export class LiveEditor {
       for (const op of ops) {
         if (op.add && Object.keys(op.add.blocks).some((id) => has(now.blocks, id) && !freed.has(id))) refuse();
       }
+      const arranged = this._planArrangeUndo(target, entry, now, refuse);
       if (ops.length && this._patch(target, ops)) this._reloadWorkspace();
+      arranged();
       this._removeUnusedVariables(entry.variables);
       this.vm.runtime.emitProjectChanged();
     }
@@ -1003,33 +962,45 @@ export class LiveEditor {
     return {session: this.session, action};
   }
 
-  /** A getter for something with a value: "score", "Sprite1.score", "Sprite1.x", "timer", "clones". */
-  _lookup (name) {
+  /** The variable or list called "score" or "Sprite1.score", as {target, variable}; null if there is none. */
+  _findVariable (name, isList) {
     const targets = this._originals();
     const variable = (target, key) => {
-      const found = Object.values(target.variables).filter((v) => v.name === key && v.type !== 'broadcast_msg');
+      const found = Object.values(target.variables)
+        .filter((v) => v.name === key && v.type !== 'broadcast_msg' && (isList === undefined || (v.type === 'list') === isList));
       return found.find((v) => v.type === '') || found[0];
     };
-    const read = (found) => () => (Array.isArray(found.value) ? found.value.slice(0, 100) : found.value);
+    const stage = targets.find((t) => t.isStage);
+    if (variable(stage, name)) return {target: stage, variable: variable(stage, name)};
+    const [target, key] = this._splitName(name);
+    if (target && variable(target, key)) return {target, variable: variable(target, key)};
+    const local = targets.filter((t) => variable(t, name));
+    if (local.length === 1) return {target: local[0], variable: variable(local[0], name)};
+    if (local.length) {
+      throw new LiveError('no-value', `Several sprites have a variable called ${JSON.stringify(name)}. Say which: ${local.map((t) => `${t.getName()}.${name}`).join(', ')}`);
+    }
+    return null;
+  }
+
+  /** "Sprite1.x" as [target, "x"]. Names can contain dots themselves, so the sprites decide where it splits. */
+  _splitName (name) {
+    for (const target of this._originals()) {
+      const prefix = `${target.isStage ? 'Stage' : target.getName()}.`;
+      if (name.startsWith(prefix)) return [target, name.slice(prefix.length)];
+    }
+    return [null, name];
+  }
+
+  /** A getter for something with a value: "score", "Sprite1.score", "Sprite1.x", "timer", "clones". */
+  _lookup (name) {
     if (name === 'timer') return () => this._timer();
     if (name === 'clones') return () => this.vm.runtime._cloneCounter;
-    const stage = targets.find((t) => t.isStage);
-    const global = variable(stage, name);
-    if (global) return read(global);
-    // Names can contain dots themselves.
-    for (const target of targets) {
-      const prefix = `${target.isStage ? 'Stage' : target.getName()}.`;
-      if (!name.startsWith(prefix)) continue;
-      const key = name.slice(prefix.length);
-      const own = variable(target, key);
-      if (own) return read(own);
-      if (has(SPRITE_VALUES, key)) return () => SPRITE_VALUES[key](target);
-    }
-    const local = targets.filter((t) => variable(t, name));
-    if (local.length === 1) return read(variable(local[0], name));
-    throw new LiveError('no-value', local.length ?
-      `Several sprites have a variable called ${JSON.stringify(name)}. Say which: ${local.map((t) => `${t.getName()}.${name}`).join(', ')}` :
-      `Nothing is called ${JSON.stringify(name)}. Use a variable or list name, "Sprite.variable", "Sprite.x" (${Object.keys(SPRITE_VALUES).join(', ')}), "timer" or "clones".`);
+    const [target, key] = this._splitName(String(name));
+    const isValue = target && has(SPRITE_VALUES, key);
+    const found = this._findVariable(String(name));
+    if (found) return () => (Array.isArray(found.variable.value) ? found.variable.value.slice(0, 100) : found.variable.value);
+    if (isValue) return () => SPRITE_VALUES[key](target);
+    throw new LiveError('no-value', `Nothing is called ${JSON.stringify(name)}. Use a variable or list name, "Sprite.variable", "Sprite.x" (${Object.keys(SPRITE_VALUES).join(', ')}), "timer" or "clones".`);
   }
 
   /** What the project is doing right now, beyond its code: values, input, questions and errors. */
@@ -1138,6 +1109,7 @@ export class LiveEditor {
     const screenshots = [];
     let stopped = null;
     let lastSample = 0;
+    const lastLog = this.nextLog;
 
     const record = (did) => {
       lastSample = Date.now();
@@ -1242,7 +1214,8 @@ export class LiveEditor {
     const ms = Date.now() - begin;
     return {
       session: this.session, stopped, ms, frames, fps: ms > 200 ? Math.round(frames / ms * 1000) : null,
-      running: this._running(), paused: this._paused(), question: this.question, problems: this.problems, timeline, screenshots
+      running: this._running(), paused: this._paused(), question: this.question, problems: this.problems,
+      logs: this.logs.filter((l) => l.id >= lastLog).slice(-100), timeline, screenshots
     };
   }
 
@@ -1260,3 +1233,5 @@ export class LiveEditor {
     });
   }
 }
+
+Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods);

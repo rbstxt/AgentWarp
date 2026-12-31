@@ -75,8 +75,27 @@ interface CatalogFile {
 const data = catalog as unknown as CatalogFile;
 const byOpcode: ReadonlyMap<string, BlockSpec> = new Map(Object.entries(data.blocks));
 
+/** Blocks of extensions the open project has loaded; only known while withBlockSpecs runs. */
+let extra: ReadonlyMap<string, BlockSpec> = new Map();
+
+/** Run something that also knows these blocks, for extensions the catalog has never heard of. */
+export function withBlockSpecs<T>(specs: readonly BlockSpec[], run: () => T): T {
+    const outer = extra;
+    extra = new Map([...outer, ...specs.map((s) => [s.opcode, s] as const)]);
+    try {
+        return run();
+    } finally {
+        extra = outer;
+    }
+}
+
 export function getBlockSpec(opcode: string): BlockSpec | undefined {
-    return byOpcode.get(opcode);
+    return byOpcode.get(opcode) ?? extra.get(opcode);
+}
+
+/** True for a block that is only known through withBlockSpecs. It has no function name of its own. */
+export function isExtraBlock(opcode: string): boolean {
+    return !byOpcode.has(opcode) && extra.has(opcode);
 }
 
 export function allBlockSpecs(): BlockSpec[] {
@@ -85,7 +104,7 @@ export function allBlockSpecs(): BlockSpec[] {
 
 /** True for shadow-only menu blocks, e.g. motion_goto_menu, looks_costume, sound_sounds_menu. */
 export function isMenuShadow(opcode: string): boolean {
-    return byOpcode.get(opcode)?.shape === 'menu';
+    return getBlockSpec(opcode)?.shape === 'menu';
 }
 
 export const LITERAL_TYPES = {

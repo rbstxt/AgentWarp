@@ -12,7 +12,7 @@
  * lines directly above the owning statement (`//-` prefix = minimized).
  */
 import type { Block, Comment, FormatCtx, Input, Script } from '../../packages/core/ir.ts';
-import { getBlockSpec, type BlockSpec } from '../../packages/core/catalog/index.ts';
+import { getBlockSpec, isExtraBlock, type BlockSpec } from '../../packages/core/catalog/index.ts';
 import { fnNameFor, isDotName, sanitizeParam } from './names.ts';
 
 export const SHADOW_TAG: Record<string, number> = {
@@ -242,6 +242,7 @@ export function printBlockExpr(b: Block, scope: ProcScope, indent = ''): string 
 function needsGeneric(b: Block, spec: BlockSpec): boolean {
     if (b.mutation !== undefined) return true; // opaque mutation (e.g. control_stop hasnext)
     if (spec.shape === 'menu') return true;
+    if (isExtraBlock(b.opcode)) return true;
     if (b.opcode === 'procedures_prototype' || b.opcode === 'procedures_declaration') return true;
     return false;
 }

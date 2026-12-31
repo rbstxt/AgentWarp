@@ -26,3 +26,10 @@ test('a page wider than the window stays pinned to the left; nothing goes negati
   assert.equal(paneBounds(wide, 1, 980, 900).x, 949);
   assert.deepEqual(paneBounds(layout, 1, 1440, 300), {x: 949, y: 300, width: 482, height: 0});
 });
+
+test('a large pane grows with the window on both sides', () => {
+  const wide = {x: 8, y: 86, width: 1424, height: 806, viewportWidth: 1440, viewportHeight: 900, wide: true};
+  assert.deepEqual(paneBounds(wide, 1, 1440, 900), {x: 8, y: 86, width: 1424, height: 806});
+  assert.deepEqual(paneBounds(wide, 1, 1600, 1000), {x: 8, y: 86, width: 1584, height: 906});
+  assert.deepEqual(paneBounds(wide, 1, 1100, 700), {x: 8, y: 86, width: 1084, height: 606});
+});

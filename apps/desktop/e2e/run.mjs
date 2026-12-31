@@ -310,7 +310,9 @@ try {
       await page.mouse.up();
       return seen;
     };
-    assert.deepEqual(await drag('6-drag-t3'), ['inset(-100vh 0px)', true]);
+    const [clipped, visible] = await drag('6-drag-t3');
+    assert.match(clipped, /^inset\(-\d+px 0px\)$/);
+    assert.equal(visible, true);
     await tab('sprites');
     await until('the T3 view to hide', async () => !(await t3Visible()));
     assert.deepEqual(await drag('6-drag-sprites'), ['none', false]);
@@ -345,7 +347,7 @@ try {
     });
     const proc = 'mix ( first: %s second: %s when: %b ) 50% | third: %s last one: %s';
     const made = await mcp.tool('edit_scripts', {sprite, edits: [
-      {code: `define(${JSON.stringify(proc)}, { warp: true }, (first, second, when, third, last) => {\n  setSize(first);\n});`},
+      {code: `define(${JSON.stringify(proc)}, { warp: true }, (first, second, when, third, last) => {\n  setSizeTo(first);\n});`},
       {code: `whenKeyPressed("e", () => {\n  call(${JSON.stringify(proc)}, 1, 2, undefined, 4, 5);\n  hide();\n});`}
     ]});
     assert.ok(made.ok, made.text);
@@ -504,6 +506,228 @@ try {
     await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].show());
     assert.equal(seen.at(-1).jumps, 1);
     assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+  });
+
+  await step('scripts move and comments appear in the open editor, and undo takes it back', async () => {
+    const [script] = (await read(sprite)).filter((s) => s.code.includes('by hand'));
+    const drawn = () => page.evaluate(() => {
+      const workspace = window.ScratchBlocks.getMainWorkspace();
+      const at = (c) => { const {x, y} = c.getRelativeToSurfaceXY ? c.getRelativeToSurfaceXY() : c.getXY(); return [Math.round(x), Math.round(y)]; };
+      return {
+        scripts: Object.fromEntries(workspace.getTopBlocks(false).map((b) => [b.id, at(b)])),
+        comments: workspace.getTopComments(false).map((c) => [c.getText(), ...at(c)]).sort()
+      };
+    });
+    const before = await drawn();
+    const place = await canvasPlace();
+    const made = await mcp.tool('edit_comments', {sprite, edits: [{text: 'free note', x: 420, y: 30}, {text: 'on the block', script: script.id}]});
+    assert.ok(made.ok, made.text);
+    await until('both comments', async () => (await drawn()).comments.length === before.comments.length + 2);
+    assert.ok((await drawn()).comments.some((c) => c.join() === 'free note,420,30'), JSON.stringify(await drawn()));
+    const attached = (await drawn()).comments.find((c) => c[0] === 'on the block');
+    const moved = await mcp.tool('arrange_scripts', {sprite, moves: [{script: script.id, x: 60, y: 260}]});
+    assert.ok(moved.ok, moved.text);
+    const after = await drawn();
+    const [id, from] = Object.entries(before.scripts).find(([key, at]) => at.join() !== after.scripts[key].join());
+    assert.deepEqual(after.scripts[id], [60, 260]);
+    const follows = after.comments.find((c) => c[0] === 'on the block');
+    assert.deepEqual([follows[1] - attached[1], follows[2] - attached[2]], [60 - from[0], 260 - from[1]], 'its comment came along');
+    assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
+    await sleep(1500);
+    screenshot('7-comments');
+
+    // Nobody writes in a comment the user is typing in.
+    const box = page.locator('textarea.scratchCommentTextarea').first();
+    const text = await box.inputValue();
+    await box.focus();
+    const listing = (await mcp.tool('read_scripts', {sprite})).text;
+    const [, comment, rev] = /comment (\S+) rev (\S+) .*\nfree note/.exec(listing);
+    const typed = page.locator('textarea.scratchCommentTextarea').filter({hasText: /./});
+    for (let i = 0; i < await typed.count(); i++) if (await typed.nth(i).inputValue() === 'free note') await typed.nth(i).focus();
+    const focused = await page.evaluate(() => document.activeElement.value);
+    if (focused === 'free note') assert.match((await mcp.tool('edit_comments', {sprite, edits: [{comment, rev, text: 'no'}]})).text, /typing in this comment/);
+    await page.evaluate(() => document.activeElement.blur());
+    const edit = await mcp.tool('edit_comments', {sprite, edits: [{comment, rev, text: 'changed', minimized: true}]});
+    assert.ok(edit.ok, edit.text);
+    for (let i = 0; i < 3; i++) assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.deepEqual(await drawn(), before);
+    return `${focused === 'free note' ? 'typing checked' : `typing not checked: ${text}`}`;
+  });
+
+  await step('agents show, style and move monitors', async () => {
+    assert.ok((await mcp.tool('create_variable', {name: 'things', list: true})).ok);
+    const onStage = () => page.evaluate(() => {
+      const overlay = document.querySelector('.monitor-overlay');
+      const frame = overlay.getBoundingClientRect();
+      const scale = frame.width / overlay.offsetWidth;
+      return [...overlay.querySelectorAll('[data-id]')].map((e) => {
+        const r = e.getBoundingClientRect();
+        return {opcode: e.dataset.opcode, x: Math.round((r.x - frame.x) / scale), y: Math.round((r.y - frame.y) / scale), width: Math.round(r.width / scale), height: Math.round(r.height / scale), slider: !!e.querySelector('input[type="range"]'), text: e.textContent};
+      });
+    });
+    const change = async (...changes) => {
+      const result = await mcp.tool('monitors', {changes});
+      assert.ok(result.ok, result.text);
+      await sleep(300);
+      return onStage();
+    };
+    const before = await onStage();
+    const first = await change({name: 'clicks', mode: 'slider', sliderMax: 20, x: 12, y: 14}, {name: 'things', x: 300, y: 40, width: 130, height: 160}, {name: 'Button.x', mode: 'large'});
+    const [slider, list] = ['data_variable', 'data_listcontents'].map((opcode) => first.find((m) => m.opcode === opcode));
+    assert.deepEqual([slider.x, slider.y, slider.slider], [12, 14, true], JSON.stringify(first));
+    assert.deepEqual([list.x, list.y], [300, 40]);
+    assert.ok(Math.abs(list.width - 130) <= 4 && Math.abs(list.height - 160) <= 4, JSON.stringify(list));
+    assert.ok(first.some((m) => m.opcode === 'motion_xposition'));
+    await sleep(1000);
+    screenshot('8-monitors');
+    const second = await change({name: 'clicks', x: 200, y: 300}, {name: 'things', width: 100, height: 100});
+    assert.deepEqual(second.filter((m) => m.opcode === 'data_variable').map((m) => [m.x, m.y]), [[200, 300]]);
+    const smaller = second.find((m) => m.opcode === 'data_listcontents');
+    assert.ok(Math.abs(smaller.width - 100) <= 4 && smaller.x === 300 && smaller.y === 40, JSON.stringify(smaller));
+    assert.equal((await change({name: 'Button.x', visible: false})).some((m) => m.opcode === 'motion_xposition'), false);
+    // Hidden and shown again somewhere else.
+    await change({name: 'clicks', visible: false});
+    assert.deepEqual((await change({name: 'clicks', visible: true, x: 50, y: 60})).filter((m) => m.opcode === 'data_variable').map((m) => [m.x, m.y]), [[50, 60]]);
+    for (let i = 0; i < 5; i++) assert.ok((await mcp.tool('undo_edit')).ok);
+    await sleep(300);
+    assert.deepEqual(await onStage(), before);
+  });
+
+  await step('agents change the settings TurboWarp has, and take them back', async () => {
+    const settings = async (args = {}) => {
+      const result = await mcp.tool('settings', args);
+      assert.ok(result.ok, result.text);
+      return JSON.parse(result.text.slice(result.text.indexOf('{'))).settings;
+    };
+    const before = await settings();
+    const changes = {framerate: 60, turbo: true, interpolation: true, highQualityPen: true, cloneLimit: 'infinite', removeFencing: true, removeLimits: true, warpTimer: true, stageWidth: 640, username: 'e2e_user'};
+    const now = await settings({changes});
+    assert.deepEqual(now, {...before, ...changes});
+    await sleep(1500);
+    screenshot('9-settings');
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.deepEqual(await settings(), before);
+  });
+
+  await step('the debugger: logs, a breakpoint, threads and single steps', async () => {
+    const settings = (changes) => mcp.tool('settings', {changes});
+    assert.ok((await settings({disableCompiler: true})).ok);
+    const added = await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenKeyPressed("d", () => {\n  call("debugger: log %s", "one");\n  call("debugger: breakpoint");\n  call("debugger: warn %s", "two");\n  call("debugger: error %s", "three");\n});'}]});
+    assert.ok(added.ok, added.text);
+    await until('the debugger blocks', async () => (await canvasText()).includes('breakpoint'));
+    await sleep(1000);
+    screenshot('10-debugger-blocks');
+    timeline(await mcp.tool('play', {start: true, steps: [{key: 'd'}, {wait: 300}]}));
+    assert.equal((await state()).paused, true, 'the breakpoint paused it');
+    const threads = await mcp.tool('debugger', {action: 'threads'});
+    assert.match(threads.text, /"status":"paused"/);
+    const logs = (await mcp.tool('debugger', {action: 'logs'})).text;
+    assert.match(logs, /"text":"one"/);
+    assert.doesNotMatch(logs, /"text":"two"/);
+    const steps = [];
+    for (let i = 0; i < 40 && !/"text":"two"/.test(steps.at(-1) ?? ''); i++) {
+      const stepped = await mcp.tool('debugger', {action: 'step'});
+      assert.ok(stepped.ok, stepped.text);
+      steps.push(stepped.text);
+    }
+    assert.match(steps.at(-1), /"text":"two"/);
+    assert.doesNotMatch(steps.at(-1), /"text":"three"/, 'one block at a time');
+    assert.ok((await mcp.tool('control', {action: 'resume'})).ok);
+    await until('the rest', async () => (await mcp.tool('debugger', {action: 'logs'})).text.includes('"text":"three"'));
+    // The user's own debugger has them as well.
+    assert.match(await page.evaluate(() => document.querySelector('.sa-debugger-tab-content')?.textContent ?? ''), /three/);
+    assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+    await page.evaluate(() => document.querySelector('.sa-debugger-interface .sa-debugger-header-buttons')?.lastElementChild?.click());
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    return `${steps.length} steps to the next log`;
+  });
+
+  await step('T3 fills the window and goes back, with its page, its draft and the editor as they were', async () => {
+    const sizes = async () => [await box('.injectionDiv'), await box('[class*="stage-wrapper_stage-canvas-wrapper"]')];
+    const before = await sizes();
+    const normal = await box('[data-agentwarp-host]');
+    await page.click('[data-agentwarp-expand]');
+    const viewBounds = () => app.evaluate(({BrowserWindow}) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents)?.getBounds();
+    });
+    await until('the large view', async () => (await viewBounds()).width > 1200);
+    const [large, window] = [await box('[data-agentwarp-host]'), await page.evaluate(() => [innerWidth, innerHeight])];
+    assert.ok(large.width * large.height > window[0] * window[1] * 0.85, JSON.stringify({large, window}));
+    assert.equal(await t3Visible(), true);
+    assert.deepEqual(await sizes(), before);
+    await sleep(2000);
+    screenshot('11-t3-large');
+    // The menu bar still works: T3 makes room for its menus.
+    await page.locator('[class*="menu-bar_menu-bar-item"]', {hasText: 'File'}).first().click();
+    await until('T3 to make room for the menu', async () => !(await t3Visible()));
+    await sleep(1000);
+    screenshot('11-t3-large-menu');
+    await page.keyboard.press('Escape');
+    await page.mouse.click(700, 10);
+    await until('T3 to come back', t3Visible);
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
+    await until('the smaller view', async () => Math.abs((await viewBounds()).width - (large.width - (window[0] - 1300))) <= 1);
+    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), window);
+    await until('the old size', async () => Math.abs((await viewBounds()).width - large.width) <= 1);
+    await page.click('[data-agentwarp-expand]');
+    await until('the normal view', async () => Math.abs((await viewBounds()).width - normal.width) <= 1);
+    assert.deepEqual(await box('[data-agentwarp-host]'), normal);
+    assert.deepEqual(await sizes(), before);
+    assert.equal(await inT3('window.agentwarpStillHere'), 1, 'the page was not reloaded');
+    assert.match(await inT3('document.body.innerText + [...document.querySelectorAll("textarea")].map((e) => e.value)'), /ジャンプを高くして/);
+    // The sprites tab leaves the large view.
+    await page.click('[data-agentwarp-expand]');
+    await until('the large view', async () => (await viewBounds()).width > 1200);
+    await tab('sprites');
+    await page.waitForSelector('[class*="sprite-selector_sprite-selector"]', {state: 'visible'});
+    assert.deepEqual(await sizes(), before);
+    await tab('t3');
+    await until('the T3 view', t3Visible);
+    return `${Math.round(normal.width)}x${Math.round(normal.height)} -> ${Math.round(large.width)}x${Math.round(large.height)}`;
+  });
+
+  await step('extensions: from the gallery at once, an agent\'s own only with the user\'s permission; and new versions of it', async () => {
+    const gallery = await mcp.tool('add_extension', {extension: 'Numerical Encoding'});
+    assert.ok(gallery.ok, gallery.text);
+    const file = path.join(temporary, 'calc.js');
+    const write = (text, factor) => fs.writeFileSync(file, `Scratch.extensions.register(new class {
+      getInfo () { return {id: 'e2ecalc', name: 'E2E Calc', blocks: [{opcode: 'times', blockType: Scratch.BlockType.REPORTER, text: '${text} [N]', arguments: {N: {type: Scratch.ArgumentType.NUMBER, defaultValue: 5}}}]}; }
+      times ({N}) { return N * ${factor}; }
+    }());`);
+    const load = async (allow) => {
+      const asked = mcp.tool('add_extension', {file});
+      const buttons = '[class*="security-manager-modal_buttons"]';
+      await page.waitForSelector(buttons, {timeout: 15000});
+      await until('T3 to make room for the question', async () => !(await t3Visible()));
+      if (allow) screenshot('12-extension-question');
+      await page.click(`[class*="security-manager-modal_${allow ? 'allow' : 'deny'}-button"]`);
+      return asked;
+    };
+    write('scale', 2);
+    const refused = await load(false);
+    assert.equal(refused.ok, false);
+    assert.match(refused.text, /did not allow/);
+    const added = await load(true);
+    assert.ok(added.ok, added.text);
+    assert.match(added.text, /Added E2E Calc[\s\S]*block\("e2ecalc_times"/);
+    const script = await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenFlagClicked(() => {\n  setVariableTo(vars.clicks, block("e2ecalc_times", { inputs: { "N": 21 } }));\n});'}]});
+    assert.ok(script.ok, script.text);
+    await until('the extension block', async () => (await canvasText()).includes('scale'));
+    timeline(await mcp.tool('play', {start: true, watch: ['clicks'], steps: [{until: 'clicks = 42', timeout: 8000}]}));
+    write('multiply', 3);
+    const updated = await load(true);
+    assert.ok(updated.ok, updated.text);
+    assert.match(updated.text, /Updated E2E Calc/);
+    await until('the new text of the block', async () => (await canvasText()).includes('multiply'));
+    timeline(await mcp.tool('play', {start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
+    const categories = await page.evaluate(() => [...document.querySelectorAll('.scratchCategoryMenuItemLabel')].map((e) => e.textContent).filter((t) => t === 'E2E Calc').length);
+    assert.equal(categories, 1);
+    await sleep(1000);
+    screenshot('13-extension');
+    assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+    return gallery.text.split('\n')[0];
   });
 } catch (error) {
   failed = true;

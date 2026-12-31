@@ -6,7 +6,7 @@
 // the size the window has now. The view then moves together with the window, not after it.
 
 /**
- * @param {{x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number}} layout
+ * @param {{x: number, y: number, width: number, height: number, viewportWidth: number, viewportHeight: number, wide?: boolean}} layout
  *   What the page measured, in CSS pixels
  * @param {number} zoom
  * @param {number} windowWidth
@@ -20,7 +20,8 @@ const paneBounds = (layout, zoom, windowWidth, windowHeight) => {
   // A page wider or higher than the window is pinned to the top left instead.
   if (layout.x + layout.width <= layout.viewportWidth) {
     const moved = windowWidth - (layout.viewportWidth * zoom);
-    left += moved;
+    // A large pane also keeps its distance to the left edge, and grows with the window.
+    if (!layout.wide) left += moved;
     right += moved;
   }
   if (layout.y + layout.height <= layout.viewportHeight) bottom += windowHeight - (layout.viewportHeight * zoom);

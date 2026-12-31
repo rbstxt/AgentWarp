@@ -37,5 +37,5 @@ export const startMcp = ({command, args, env}) => {
   };
 };
 
-export const parseScripts = (text) => [...text.matchAll(/^--- script (\S+) rev (\S+) .*\n([\s\S]*?)(?=\n\n--- script |$(?![\s\S]))/gm)]
+export const parseScripts = (text) => [...text.matchAll(/^--- script (\S+) rev (\S+) .*\n([\s\S]*?)(?=\n\n--- (?:script|comment) |$(?![\s\S]))/gm)]
   .map(([, id, rev, code]) => ({id, rev, code}));

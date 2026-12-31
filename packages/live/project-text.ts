@@ -5,12 +5,13 @@
  * text format and the reconciler that the CLI uses. Only the scripts an edit names are ever
  * rebuilt; block ids survive wherever the block does.
  */
+import { withBlockSpecs, type BlockSpec } from '../core/catalog/index.ts';
 import type { Block, Diagnostic, Script } from '../core/ir.ts';
 import { argKeys, renamedArgs } from '../core/ir.ts';
 import type { AnchorMap } from '../core/extract.ts';
 import { extractTarget } from '../core/extract.ts';
 import { reconcileTarget, type TargetDecls } from '../core/reconcile.ts';
-import { placeNew } from '../core/layout.ts';
+import { cleanUpPlus, placeNew, scriptBoxes } from '../core/layout.ts';
 import { validateProject } from '../core/validate.ts';
 import { tsFormat } from '../../formats/ts/index.ts';
 
@@ -20,7 +21,12 @@ export interface Snapshot {
     stage: any | null;
     others: any[];
     revs: Record<string, string>;
+    commentRevs: Record<string, string>;
     agentRevs: Record<string, string>;
+    /** Blocks of loaded extensions that the catalog does not know. */
+    extensionBlocks: BlockSpec[];
+    /** Blocks of addons: called like custom blocks, but defined nowhere in the project. */
+    addonBlocks: Array<{ proccode: string; args: string[] }>;
 }
 
 export interface ScriptText {
@@ -31,6 +37,20 @@ export interface ScriptText {
     rev: string;
     code: string;
     blocks: number;
+    /** Where it is in the code area, and its size with its comments. */
+    box: { x: number; y: number; width: number; height: number };
+}
+
+export interface CommentText {
+    /** Short label, like those of scripts. */
+    id: string;
+    commentId: string;
+    rev: string;
+    text: string;
+    /** The script it hangs on, or null for a comment on its own. */
+    script: string | null;
+    box: { x: number; y: number; width: number; height: number };
+    minimized: boolean;
 }
 
 export interface SerializedScript {
@@ -87,6 +107,38 @@ interface Extracted {
     nodeById: Map<string, Block>;
 }
 
+/** The debugger's blocks have invisible characters in their names. Agents see and write these instead. */
+const DEBUGGER_BLOCKS = ['log %s', 'warn %s', 'error %s', 'breakpoint', 'start timer %s', 'stop timer %s'].map((name) => {
+    const [, words, rest] = /^([a-z ]*[a-z])(.*)$/.exec(name)!;
+    return { shown: `debugger: ${name}`, proccode: `\u200B\u200B${words}\u200B\u200B${rest}` };
+});
+const hideMarks = (text: string): string => DEBUGGER_BLOCKS.reduce((t, b) => t.replaceAll(b.proccode, b.shown), text);
+const addMarks = (code: string): string =>
+    DEBUGGER_BLOCKS.reduce((t, b) => t.replaceAll(`"${b.shown}"`, JSON.stringify(b.proccode)).replaceAll(`'${b.shown}'`, JSON.stringify(b.proccode)), code);
+
+const ADDON = 'agentwarp-addon-';
+const withoutAddons = (blocks: Record<string, any>): Record<string, any> => Object.fromEntries(Object.entries(blocks).filter(([id]) => !id.startsWith(ADDON)));
+
+/** The snapshot with a definition for every addon block, so that calls of them are understood like any other. */
+function withAddons(snapshot: Snapshot): Snapshot {
+    const blocks: Record<string, any> = { ...snapshot.target.blocks };
+    const used = new Set(Object.values<any>(blocks).filter((b) => b?.opcode === 'procedures_definition').map((b) => blocks[b.inputs?.custom_block?.[1]]?.mutation?.proccode));
+    for (const [i, { proccode, args }] of (snapshot.addonBlocks ?? []).entries()) {
+        if (used.has(proccode)) continue;
+        const [definition, prototype] = [`${ADDON}${i}`, `${ADDON}${i}-prototype`];
+        const block = { next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false };
+        blocks[definition] = { ...block, opcode: 'procedures_definition', inputs: { custom_block: [1, prototype] }, topLevel: true, x: 0, y: 0 };
+        blocks[prototype] = {
+            ...block, opcode: 'procedures_prototype', parent: definition, shadow: true,
+            mutation: {
+                tagName: 'mutation', children: [], proccode, warp: 'false',
+                argumentids: JSON.stringify(args.map((_, n) => `arg${n}`)), argumentnames: JSON.stringify(args), argumentdefaults: JSON.stringify(args.map(() => '')),
+            },
+        };
+    }
+    return { ...snapshot, target: { ...snapshot.target, blocks } };
+}
+
 function extract(snapshot: Snapshot): Extracted {
     const { scripts, nodeById } = extractTarget(snapshot.target, projectOf(snapshot));
     const anchors: AnchorMap = {};
@@ -137,27 +189,69 @@ function print(script: Script, snapshot: Snapshot): string {
     return tsFormat.print([script], formatCtx(snapshot, 'script.ts')).trim();
 }
 
+const known = <T>(snapshot: Snapshot, run: () => T): T => withBlockSpecs(snapshot.extensionBlocks ?? [], run);
+const round = (b: { x: number; y: number; w: number; h: number }) => ({ x: Math.round(b.x), y: Math.round(b.y), width: Math.round(b.w), height: Math.round(b.h) });
+
 /** Every script of the sprite as text, in reading order. */
-export function readScripts(snapshot: Snapshot): ScriptText[] {
+export const readScripts = (snapshot: Snapshot): ScriptText[] => known(snapshot, () => scriptTexts(withAddons(snapshot)));
+
+function scriptTexts(snapshot: Snapshot): ScriptText[] {
     const { scripts } = extract(snapshot);
+    const boxes = scriptBoxes({ ...snapshot.target, blocks: withoutAddons(snapshot.target.blocks) });
     return scripts
         .filter((s) => s.kind !== 'comment' && s.srcId && snapshot.revs[s.srcId])
         .map((s) => {
             let blocks = 0;
             eachBlock(s.top, () => blocks++);
-            return { id: s.anchor!, top: s.srcId!, rev: snapshot.revs[s.srcId!], code: print(s, snapshot), blocks };
+            const top = snapshot.target.blocks[s.srcId!];
+            const [x, y] = Array.isArray(top) ? [top[3], top[4]] : [top.x, top.y];
+            // A variable on its own is not measured.
+            const { w, h } = boxes.get(s.srcId!) ?? { w: 120, h: 40 };
+            return { id: s.anchor!, top: s.srcId!, rev: snapshot.revs[s.srcId!], code: hideMarks(print(s, snapshot)), blocks, box: round({ x: Number(x) || 0, y: Number(y) || 0, w, h }) };
         });
 }
 
+/** Every comment of the sprite, those on blocks included. */
+export function readComments(snapshot: Snapshot): CommentText[] {
+    return known(snapshot, () => {
+        const { scripts, anchors } = extract(snapshot);
+        const scriptOf = new Map<string, string>();
+        for (const s of scripts) if (s.kind !== 'comment') eachBlock(s.top, (b) => { if (b.srcId) scriptOf.set(b.srcId, s.anchor!); });
+        return Object.entries(anchors).filter(([label, id]) => label.startsWith('c') && snapshot.target.comments[id]).map(([label, id]) => {
+            const c = snapshot.target.comments[id];
+            return {
+                id: label, commentId: id, rev: snapshot.commentRevs[id], text: c.text, script: c.blockId ? scriptOf.get(c.blockId) ?? null : null,
+                box: round({ x: Number(c.x) || 0, y: Number(c.y) || 0, w: c.width, h: c.height }), minimized: c.minimized === true,
+            };
+        });
+    });
+}
+
+/** Where a new comment fits: on its own in free space, or beside the first block of a script. */
+export function placeComment(snapshot: Snapshot, comment: { blockId: string | null; width: number; height: number; minimized: boolean; text: string }): { x: number; y: number } {
+    return known(snapshot, () => {
+        const id = 'agentwarp-new-comment';
+        const { blocks, comments } = snapshot.target;
+        return placeNew({ blocks, comments: { ...comments, [id]: { ...comment, x: 0, y: 0 } } }, [], [id]).comments.get(id) ?? { x: 48, y: 64 };
+    });
+}
+
+/** Where "Clean up Plus" would put every script, by the id of its first block. */
+export function tidyPlaces(snapshot: Snapshot): Array<{ top: string; x: number; y: number }> {
+    return known(snapshot, () => [...cleanUpPlus(snapshot.target).blocks].map(([top, { x, y }]) => ({ top, x: Math.round(x), y: Math.round(y) })));
+}
+
 /** One block (with what is plugged into it, without what follows) as text. */
-export function readBlock(snapshot: Snapshot, blockId: string): string | null {
+export const readBlock = (snapshot: Snapshot, blockId: string): string | null => known(snapshot, () => blockText(withAddons(snapshot), blockId));
+
+function blockText(snapshot: Snapshot, blockId: string): string | null {
     const { scripts } = extract(snapshot);
     let found: Block | undefined;
     for (const s of scripts) eachBlock(s.top, (b) => { if (b.srcId === blockId) found = b; });
     if (!found) return null;
     const alone: Block = { ...found, next: undefined, comment: undefined };
     const text = print({ kind: 'stack', top: alone }, snapshot);
-    return text.replace(/^script\(\(\) => \{\n?|\n?\}\);$/g, '').replace(/^ {2}/gm, '').trim();
+    return hideMarks(text).replace(/^script\(\(\) => \{\n?|\n?\}\);$/g, '').replace(/^ {2}/gm, '').trim();
 }
 
 function declsOf(target: any): TargetDecls {
@@ -241,6 +335,16 @@ function adaptCalls(before: Script[], after: Script[], replaced: Map<string, unk
 
 /** Turn edited text into script replacements. Throws EditError, with line numbers, if any of it is wrong. */
 export function planEdits(snapshot: Snapshot, edits: EditRequest[]): EditPlan {
+    const marked = edits.map((e) => ({ ...e, code: e.code === null ? null : addMarks(e.code) }));
+    try {
+        const plan = known(snapshot, () => buildPlan(withAddons(snapshot), marked));
+        return { ...plan, warnings: plan.warnings.map(hideMarks) };
+    } catch (error) {
+        throw error instanceof EditError ? new EditError(hideMarks(error.message)) : error;
+    }
+}
+
+function buildPlan(snapshot: Snapshot, edits: EditRequest[]): EditPlan {
     const { scripts, anchors } = extract(snapshot);
     const byLabel = new Map(scripts.filter((s) => s.kind !== 'comment').map((s) => [s.anchor!, s]));
     const errors: string[] = [];
@@ -276,7 +380,7 @@ export function planEdits(snapshot: Snapshot, edits: EditRequest[]): EditPlan {
             (d.severity === 'error' ? errors : warnings).push(name + where(d) + d.message);
         }
         const result = parsed.scripts.filter((s) => mine(s.loc?.line));
-        if (result.some((s) => s.kind === 'comment')) errors.push(`${name}workspace comments cannot be edited here; use // comments above a block`);
+        if (result.some((s) => s.kind === 'comment')) errors.push(`${name}write // comments above a block here; comments on their own are for edit_comments`);
         if (!result.length && !errors.length) errors.push(`${name}the code contains no blocks (pass null to delete a script)`);
         // The first statement continues the edited script; anything after it is new.
         result.forEach((s, n) => { s.anchor = n === 0 ? edit.script : undefined; });
@@ -329,7 +433,7 @@ export function planEdits(snapshot: Snapshot, edits: EditRequest[]): EditPlan {
 
     // Which rebuilt script belongs to which edit.
     const newTops = new Set(result.newScriptIds);
-    const placed = placeNew({ name: target.name, blocks: result.blocks, comments: result.comments }, result.newScriptIds);
+    const placed = placeNew({ name: target.name, blocks: withoutAddons(result.blocks), comments: result.comments }, result.newScriptIds);
     for (const [id, at] of placed.blocks) {
         const b = result.blocks[id];
         if (Array.isArray(b)) [b[3], b[4]] = [at.x, at.y];

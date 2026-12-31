@@ -3,7 +3,8 @@ import { readFile } from 'node:fs/promises';
 import { basename, extname, isAbsolute } from 'node:path';
 import { makeId } from '../core/ids.ts';
 import { LiveError, type Call } from './connection.ts';
-import { EditError, planEdits, readBlock, readScripts, type EditRequest, type ScriptText, type Snapshot } from './project-text.ts';
+import type { BlockSpec } from '../core/catalog/index.ts';
+import { EditError, placeComment, planEdits, readBlock, readComments, readScripts, tidyPlaces, type CommentText, type EditRequest, type ScriptText, type Snapshot } from './project-text.ts';
 
 export type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 
@@ -58,7 +59,31 @@ export async function readAsset(path: string, kind: 'image' | 'sound'): Promise<
     throw new LiveError('bad-file', 'Images have to be SVG, PNG or JPEG files.');
 }
 
-const show = (s: ScriptText): string => `--- script ${s.id} rev ${s.rev} (${s.blocks} blocks)\n${s.code}`;
+const place = (box: ScriptText['box']): string => `at ${box.x},${box.y} size ${box.width}x${box.height}`;
+const show = (s: ScriptText): string => `--- script ${s.id} rev ${s.rev} (${s.blocks} blocks) ${place(s.box)}\n${s.code}`;
+const showComment = (c: CommentText): string => `--- comment ${c.id} rev ${c.rev} ${place(c.box)}${c.minimized ? ' minimized' : ''}\n${c.text}`;
+
+/** How to write a block of an extension in a script. */
+function usage(spec: BlockSpec): string {
+    const inputs: string[] = [];
+    const fields: string[] = [];
+    const choices: string[] = [];
+    const options = (name: string, field: BlockSpec['fields'][number] | undefined) => {
+        if (field?.options?.length) choices.push(`${name}: ${field.options.slice(0, 30).map((o) => o[1]).join(', ')}${field.options.length > 30 ? ', …' : ''}`);
+    };
+    for (const i of spec.inputs) {
+        if (i.kind === 'stack') inputs.push(`${JSON.stringify(i.name)}: () => {}`);
+        else if (i.kind === 'boolean') inputs.push(`${JSON.stringify(i.name)}: undefined /* boolean block */`);
+        else inputs.push(`${JSON.stringify(i.name)}: ${JSON.stringify(i.kind === 'number' && i.default !== undefined && i.default !== '' ? Number(i.default) : i.default ?? '')}`);
+    }
+    for (const f of spec.fields) {
+        fields.push(`${JSON.stringify(f.name)}: ${JSON.stringify(f.options?.[0]?.[1] ?? '')}`);
+        options(f.name, f);
+    }
+    const sections = [...(inputs.length ? [`inputs: { ${inputs.join(', ')} }`] : []), ...(fields.length ? [`fields: { ${fields.join(', ')} }`] : [])];
+    const code = `block(${[JSON.stringify(spec.opcode), ...(sections.length ? [`{ ${sections.join(', ')} }`] : []), ...(spec.shape === 'hat' ? ['() => {}'] : [])].join(', ')})`;
+    return `${code}  // ${spec.shape}: ${spec.text.en}${choices.length ? ` (${choices.join('; ')})` : ''}`;
+}
 const firstLine = (code: string): string => code.split('\n').find((l) => l.trim() && !l.startsWith('//')) ?? '';
 
 interface Seen {
@@ -109,7 +134,7 @@ export function createTools(call: Call): Tool[] {
         },
         {
             name: 'read_scripts',
-            description: 'Read the scripts of a sprite as text (one TypeScript-like statement per script), each with the id and rev needed to edit it. Large sprites give an outline; then pass the ids you need in `scripts`, or `find`.',
+            description: 'Read the scripts of a sprite as text (one TypeScript-like statement per script), each with the id and rev needed to edit it and its place in the code area; also the comments that stand on their own. Large sprites give an outline; then pass the ids you need in `scripts`, or `find`.',
             inputSchema: object({
                 sprite: SPRITE,
                 scripts: { type: 'array', items: { type: 'string' }, description: 'Only these script ids' },
@@ -128,10 +153,13 @@ export function createTools(call: Call): Tool[] {
                         ...(snapshot.stage ? [`global: ${JSON.stringify(names(snapshot.stage))}`] : []),
                     ]),
                 ];
-                const full = wanted.map(show).join('\n\n');
+                // Comments on blocks are part of the code; these stand on their own.
+                const comments = ids ? [] : readComments(snapshot).filter((c) => !c.script && (!find || c.text.includes(find)));
+                const full = [...wanted.map(show), ...comments.map(showComment)].join('\n\n');
                 if (full.length <= MAX_TEXT || ids) return text([...head, '', full].join('\n'));
                 return text([...head, 'Too long to show in full. Outline (read the ones you need with `scripts`):', '',
-                    ...wanted.map((s) => `${s.id} rev ${s.rev} (${s.blocks} blocks) ${firstLine(s.code).slice(0, 140)}`)].join('\n'));
+                    ...wanted.map((s) => `${s.id} rev ${s.rev} (${s.blocks} blocks) ${place(s.box)} ${firstLine(s.code).slice(0, 140)}`),
+                    ...comments.map((c) => `comment ${c.id} rev ${c.rev} ${place(c.box)} ${c.text.split('\n')[0].slice(0, 140)}`)].join('\n'));
             },
         },
         {
@@ -141,6 +169,7 @@ export function createTools(call: Call): Tool[] {
                 'Each edit is {script, rev, code}: the whole new code of that script. Leave out script and rev to add a new script; code null deletes. Several edits apply together or not at all.',
                 'If the user changed a script since you read it, the edit is refused: read it again and redo your change on top of theirs.',
                 'Code: whenFlagClicked(() => { forever(() => { moveSteps(10); }); }); — vars.name and lists.name for data, define("jump %n", { warp: true }, (height = 10) => {...}) and call("jump %n", 5) for custom blocks, `// text` above a block for a comment. The arguments of call() go by position, so pass every one and write undefined for an empty slot; a boolean slot (%b, and the conditions of if, and, or, not) takes a boolean block or undefined, never a number or text. Keep the `// @a…` and `// @c…` lines. Copy the style of the scripts you read. New variables: create_variable first.',
+                'Debugger blocks: call("debugger: log %s", vars.x), and the same with warn, error, breakpoint (no %s), start timer, stop timer; read the output with debugger. They make the project run on the slower engine, so remove them when you are done. Blocks of extensions: block("opcode", { inputs: {…}, fields: {…} }), as add_extension or extensions lists them.',
             ].join('\n'),
             inputSchema: object({
                 sprite: string('Sprite name, or "Stage"'),
@@ -214,6 +243,89 @@ export function createTools(call: Call): Tool[] {
                     if (!snapshot.target.costumes.some((c: any) => c.name === name)) out.push(`deleted or renamed: costume ${name}`);
                 }
                 return text(out.length ? out.join('\n\n') : `Nothing changed in ${snapshot.target.name}.`);
+            },
+        },
+        {
+            name: 'arrange_scripts',
+            description: 'Move scripts in the code area, or tidy up all of them into columns. Nothing about what they do changes, and running scripts keep running. x grows to the right, y down; read_scripts gives places and sizes. The comments on a script move along.',
+            inputSchema: object({
+                sprite: string('Sprite name, or "Stage"'),
+                moves: { type: 'array', items: object({ script: string('Script id'), x: number('Left edge'), y: number('Top edge') }, ['script', 'x', 'y']) },
+                tidy: { type: 'boolean', description: 'Line up every script of the sprite, instead of moves. Only when the user wants it: it takes their own arrangement apart' },
+            }, ['sprite']),
+            async run({ sprite, moves, tidy }) {
+                if ((tidy === true) === (moves !== undefined)) throw new LiveError('bad-place', 'Give either moves or tidy.');
+                const { snapshot, scripts } = await load(sprite);
+                const places = tidy ? tidyPlaces(snapshot) : moves.map(({ script, x, y }: any) => {
+                    const found = scripts.find((s) => s.id === script);
+                    if (!found) throw new LiveError('no-script', `There is no script ${script} in ${snapshot.target.name}. Read the scripts again.`);
+                    return { top: found.top, x, y };
+                });
+                if (!places.length) throw new LiveError('no-script', `${snapshot.target.name} has no scripts to move.`);
+                const result = await call('arrange', { targetId: snapshot.target.id, moves: places });
+                return text(`Moved ${places.length} script${places.length === 1 ? '' : 's'} as edit ${result.edit}.`);
+            },
+        },
+        {
+            name: 'edit_comments',
+            description: [
+                'Add, change, move or delete comments in the code area. A new one stands on its own, or with `script` it is attached to the first block of that script. To put one on any other block, write `// text` above that block with edit_scripts.',
+                'To change one, give its id (c…, from read_scripts) and rev and only what should change; text null deletes it. Without x and y a new comment goes where there is room.',
+            ].join('\n'),
+            inputSchema: object({
+                sprite: string('Sprite name, or "Stage"'),
+                edits: {
+                    type: 'array',
+                    minItems: 1,
+                    items: object({
+                        comment: string('Comment id; leave out to add one'),
+                        rev: string('Its rev; for a comment on a block, the rev of its script'),
+                        text: { type: ['string', 'null'], description: 'Text, or null to delete' },
+                        script: string('Attach a new comment to this script'),
+                        x: number('Left edge'), y: number('Top edge'), width: number('Default 200'), height: number('Default 200'),
+                        minimized: { type: 'boolean', description: 'Show only its first line' },
+                    }),
+                },
+            }, ['sprite', 'edits']),
+            async run({ sprite, edits }) {
+                const { snapshot, scripts } = await load(sprite);
+                const existing = readComments(snapshot);
+                const ids: string[] = [];
+                const touched = new Set<string>();
+                const comments = edits.map(({ comment, rev, script, text: words, ...rest }: any) => {
+                    if (comment !== undefined) {
+                        const found = existing.find((c) => c.id === comment);
+                        if (!found) throw new LiveError('no-comment', `There is no comment ${comment} in ${snapshot.target.name}. Read the scripts again.`);
+                        const owner = found.script ? scripts.find((s) => s.id === found.script) : undefined;
+                        if (rev !== found.rev && rev !== owner?.rev) {
+                            throw new LiveError('conflict', `${rev ? 'The user changed this after you read it, so nothing was applied.' : 'Pass the rev you read.'} The current version:\n${owner ? show(owner) : showComment(found)}`);
+                        }
+                        if (found.script) touched.add(found.script);
+                        ids.push(found.commentId);
+                        return { id: found.commentId, rev: found.rev, value: words === null ? null : { ...(words === undefined ? {} : { text: words }), ...rest } };
+                    }
+                    if (typeof words !== 'string' || !words) throw new LiveError('bad-comment', 'A new comment needs a text.');
+                    const owner = script === undefined ? undefined : scripts.find((s) => s.id === script);
+                    if (script !== undefined && !owner) throw new LiveError('no-script', `There is no script ${script} in ${snapshot.target.name}. Read the scripts again.`);
+                    const value = { blockId: owner?.top ?? null, text: words, width: 200, height: 200, minimized: false, ...rest };
+                    const id = makeId();
+                    if (value.x === undefined || value.y === undefined) Object.assign(value, placeComment(snapshot, value));
+                    // The next one of this call must not land on it.
+                    snapshot.target.comments[id] = value;
+                    if (owner) touched.add(owner.id);
+                    ids.push(id);
+                    return { id, rev: null, value };
+                });
+                const result = await call('arrange', { targetId: snapshot.target.id, comments });
+                const after = await load(sprite);
+                const known = seen.get(snapshot.target.id);
+                const changed = after.scripts.filter((s) => touched.has(s.id));
+                if (known) for (const s of changed) known.scripts.set(s.id, s);
+                return text([
+                    `Applied as edit ${result.edit}.`,
+                    ...readComments(after.snapshot).filter((c) => ids.includes(c.commentId)).map((c) => `comment ${c.id} rev ${c.rev} ${place(c.box)}${c.script ? ` on script ${c.script}` : ''}`),
+                    ...changed.map((s) => `script ${s.id} rev ${s.rev}`),
+                ].join('\n'));
             },
         },
         {
@@ -293,6 +405,131 @@ export function createTools(call: Call): Tool[] {
             },
         },
         {
+            name: 'monitors',
+            description: [
+                'The displays on the stage for variables, lists and values such as the timer. Without changes: lists them. With changes: show or hide them, change their style, move them.',
+                'Names: "score", "Sprite1.hp", a list name, "timer", "answer", "loudness", "mouseX", "mouseY", "mouseDown", "Sprite1.x" (y, direction, size, volume, costume, costumeNumber), "Stage.backdrop". x and y are the top left corner of the display in stage pixels, counted from the top left of the stage (0 to 480, 0 to 360), unlike sprite positions.',
+            ].join('\n'),
+            inputSchema: object({
+                changes: {
+                    type: 'array',
+                    minItems: 1,
+                    items: object({
+                        name: string('What it shows'),
+                        list: { type: 'boolean', description: 'Only needed if a variable and a list have the same name' },
+                        visible: { type: 'boolean', description: 'Default: true for a new one, or if nothing else is given' },
+                        mode: { type: 'string', enum: ['default', 'large', 'slider', 'list'], description: 'Style. slider is for variables only; lists always have list' },
+                        x: number('Left edge'), y: number('Top edge'),
+                        width: number('Lists only'), height: number('Lists only'),
+                        sliderMin: number('Default 0'), sliderMax: number('Default 100'),
+                        decimals: { type: 'boolean', description: 'The slider may stop between whole numbers' },
+                    }, ['name']),
+                },
+            }),
+            async run({ changes }) {
+                const { session: _, edit, ...result } = await call(changes ? 'setMonitors' : 'monitors', changes ? { changes } : {});
+                return text(`${edit ? `Applied as edit ${edit}.\n` : ''}${JSON.stringify(result, null, 1)}`);
+            },
+        },
+        {
+            name: 'settings',
+            description: [
+                'The settings of the player. Without changes: shows them. framerate (30 is normal, 0 follows the screen), turbo, interpolation (smooths movement at 30 FPS), highQualityPen, cloneLimit (300, or "infinite"), removeFencing (sprites may leave the stage), removeLimits (sizes, effects, sound), warpTimer, disableCompiler, stageWidth, stageHeight, username.',
+                'They hold until the project is closed; save stores them in the project (as a comment on the Stage, like TurboWarp\'s own button). The username belongs to this app and is never stored in the project.',
+            ].join('\n'),
+            inputSchema: object({
+                changes: object({
+                    framerate: number('Frames per second'), stageWidth: number('Pixels'), stageHeight: number('Pixels'),
+                    cloneLimit: { type: ['number', 'string'], description: 'A number, or "infinite"' }, username: string('Letters, digits, _ and -'),
+                    ...Object.fromEntries(['turbo', 'interpolation', 'highQualityPen', 'removeFencing', 'removeLimits', 'warpTimer', 'disableCompiler'].map((key) => [key, { type: 'boolean' }])),
+                }),
+                save: { type: 'boolean', description: 'Also store the settings in the project' },
+            }),
+            async run({ changes, save }) {
+                const { session: _, edit, ...result } = await call(changes || save ? 'setSettings' : 'settings', changes || save ? { changes, save } : {});
+                return text(`${edit ? `Applied as edit ${edit}.\n` : ''}${JSON.stringify(result, null, 1)}`);
+            },
+        },
+        {
+            name: 'debugger',
+            description: [
+                'TurboWarp\'s debugger. logs: what the debugger blocks in the scripts wrote (log, warn, error, breakpoint, timers), with where they are; pass since to get only what is new. clear: forget those logs (the user\'s debugger window keeps its own). threads: the scripts running now and the block each one is at. step: while paused, run the next block and stop again.',
+                'Put the blocks in with edit_scripts: call("debugger: log %s", vars.x). A breakpoint pauses the project; go on with control resume. threads and step need the setting disableCompiler to be true before the project is started; set it back afterwards.',
+            ].join('\n'),
+            inputSchema: object({
+                action: { type: 'string', enum: ['logs', 'clear', 'threads', 'step'] },
+                since: number('Only logs after this number: next of the previous call'),
+                count: number('Blocks to step, up to 200. Default 1'),
+            }, ['action']),
+            async run(args) {
+                const { session: _, logs, threads = [], at, available, next, ...result } = await call('debug', args);
+                // Say where in the words of the scripts.
+                const code = new Map<string, { snapshot: Snapshot; scripts: ScriptText[] }>();
+                const where = async ({ sprite, blockId, scriptId, ...rest }: any) => {
+                    if (sprite && !code.has(sprite) && code.size < 10) code.set(sprite, await load(sprite));
+                    const known = code.get(sprite);
+                    return {
+                        ...rest, sprite,
+                        ...(scriptId ? { script: known?.scripts.find((s) => s.top === scriptId)?.id } : {}),
+                        ...(blockId && known ? { block: readBlock(known.snapshot, blockId)?.slice(0, 300) } : {}),
+                    };
+                };
+                const lines: string[] = [JSON.stringify({ ...result, next })];
+                if (!available) lines.push('The debugger addon is off, so its blocks do nothing. The user can turn it on under Addons.');
+                for (const { id, count, ...log } of logs) lines.push(JSON.stringify({ n: id, ...(count > 1 ? { count } : {}), ...await where(log) }));
+                if (args.action === 'logs' && !logs.length) lines.push('No logs.');
+                if (threads.length) lines.push('threads:');
+                for (const t of threads.slice(0, 100)) lines.push(JSON.stringify(await where(t)));
+                if (threads.length > 100) lines.push(`and ${threads.length - 100} more`);
+                if (at) lines.push(`next block: ${JSON.stringify(await where(at))}`);
+                return text(lines.join('\n'));
+            },
+        },
+        {
+            name: 'extensions',
+            description: 'The extensions the project has loaded, with how to write their blocks in scripts. With search: also look in TurboWarp\'s extension gallery.',
+            inputSchema: object({ search: string('Words from the name or description, in English or the user\'s language'), blocks: string('List the blocks of only this loaded extension') }),
+            annotations: { ...readOnly, openWorldHint: true },
+            async run({ search, blocks }) {
+                const { session: _, ...result } = await call('extensions', { search });
+                const { snapshot } = await load();
+                const specs = (snapshot.extensionBlocks ?? []).filter((b) => b.shape !== 'menu' && (!blocks || b.extension === blocks));
+                const lines = specs.map(usage);
+                return text([JSON.stringify(result, null, 1), ...(lines.length ? ['Blocks:', ...lines] : [])].join('\n').slice(0, MAX_TEXT));
+            },
+        },
+        {
+            name: 'add_extension',
+            description: [
+                'Load an extension, or load it again after its code changed. extension: the id or name from TurboWarp\'s gallery, a built-in one (pen, music, …), or an https address. file: an extension of your own (JavaScript on this computer).',
+                'Everything outside TurboWarp\'s gallery is only loaded if the user allows it in the question AgentWarp shows them; tell them to look. If this returns before they have answered, call it again with the same arguments.',
+                'With file, an extension of the same id is replaced by the new code; with an address, pass update. Scripts keep their blocks. Listeners and drawings the old version made stay until the project is opened again. This cannot be undone with undo_edit. An extension is saved with the project only if a script uses it.',
+            ].join('\n'),
+            inputSchema: object({ extension: string('Id, name or https address'), file: string('Absolute path of a .js file'), update: { type: 'boolean', description: 'Load it again, even if it is already there' } }),
+            annotations: { readOnlyHint: false, openWorldHint: true },
+            async run({ extension, file, update }) {
+                if ((file === undefined) === (extension === undefined)) throw new LiveError('bad-extension', 'Give either extension or file.');
+                let code: string | undefined;
+                if (file !== undefined) {
+                    if (typeof file !== 'string' || !isAbsolute(file) || !/\.m?js$/i.test(file)) throw new LiveError('bad-file', 'file must be the absolute path of a .js file.');
+                    try {
+                        code = await readFile(file, 'utf8');
+                    } catch (error: any) {
+                        throw new LiveError('bad-file', `Could not read ${file} (${error.code ?? error.message}).`);
+                    }
+                }
+                const { waiting, status, name, id, missing, blocks } = await call('loadExtension', { extension, code, update });
+                if (waiting === 'permission') return text('AgentWarp is asking the user whether this extension may be loaded. Tell them, then call this again with the same arguments.');
+                if (waiting) return text('The extension is still loading. Call this again with the same arguments.');
+                const did = { added: 'Added', updated: 'Updated', already: 'Already loaded:' }[status as string];
+                return text([
+                    `${did} ${name} (${id}).`,
+                    ...(missing ?? []).map((m: any) => `warning: ${m.sprite} still uses ${m.opcode}, which the new version does not have`),
+                    ...(blocks.length ? ['Its blocks:', ...blocks.map(usage)] : []),
+                ].join('\n').slice(0, MAX_TEXT));
+            },
+        },
+        {
             name: 'see_stage',
             description: 'A picture of the stage as it looks right now, with the timer.',
             inputSchema: object({}),
@@ -327,11 +564,12 @@ export function createTools(call: Call): Tool[] {
                 every: number('Also record them every so many ms, to follow a movement'),
             }),
             async run(args) {
-                const { session: _, screenshots, timeline, stopped, ...result } = await call('play', args);
+                const { session: _, screenshots, timeline, stopped, logs = [], ...result } = await call('play', args);
                 return [
                     ...text([
                         ...(stopped ? [`STOPPED: ${stopped}`] : []),
                         `result: ${JSON.stringify(result)}`,
+                        ...(logs.length ? ['debugger logs:', ...logs.map(({ blockId, ...l }: any) => JSON.stringify(l))] : []),
                         'timeline:',
                         ...timeline.map((t: any) => JSON.stringify(t)),
                     ].join('\n')),

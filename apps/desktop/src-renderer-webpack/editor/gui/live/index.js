@@ -1,6 +1,7 @@
 // AgentWarp: connects the live editing core to this editor window, and the pane under the stage.
 import AddonHooks from 'scratch-gui/src/addons/hooks';
-import {isPaused, setPaused} from 'scratch-gui/src/addons/addons/debugger/module.js';
+import {getRunningThread, isPaused, setPaused, singleStep} from 'scratch-gui/src/addons/addons/debugger/module.js';
+import {setUsername, setUsernameInvalid} from 'scratch-gui/src/reducers/tw';
 import sb3 from 'scratch-vm/src/serialization/sb3';
 import {LiveEditor} from './live-core.mjs';
 import installPane from './pane';
@@ -10,6 +11,31 @@ const getWorkspace = () => {
   if (AddonHooks.blocklyWorkspace) return AddonHooks.blocklyWorkspace;
   const Blockly = getBlockly();
   return Blockly && Blockly.getMainWorkspace ? Blockly.getMainWorkspace() : null;
+};
+
+/** Monitors take their place only when they appear, and remember it. Moving one later is up to the GUI. */
+const makeMonitorView = (store) => {
+  const rects = () => store.getState().scratchGui.monitorLayout.monitors;
+  return {
+    size: (id) => {
+      const rect = rects()[id];
+      return rect ? [rect.lowerEnd.x - rect.upperStart.x, rect.lowerEnd.y - rect.upperStart.y] : null;
+    },
+    /** Wait until it is on the stage, or gone from it. */
+    settle: async (id, shown) => {
+      const end = Date.now() + 1500;
+      while (!!rects()[id] !== shown && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 16));
+    },
+    move: (id, x, y) => {
+      const rect = rects()[id];
+      const element = document.querySelector(`.monitor-overlay [data-id="${CSS.escape(id)}"]`);
+      if (!rect || !element) return;
+      // Relative: a monitor the user has dragged is also shifted by a transform.
+      element.style.left = `${(parseFloat(element.style.left) || 0) + x - rect.upperStart.x}px`;
+      element.style.top = `${(parseFloat(element.style.top) || 0) + y - rect.upperStart.y}px`;
+      store.dispatch({type: 'scratch-gui/monitors/MOVE_MONITOR_RECT', monitorId: id, newX: x, newY: y});
+    }
+  };
 };
 
 const start = (store) => {
@@ -23,7 +49,15 @@ const start = (store) => {
     sb3,
     getBlockly,
     getWorkspace,
-    pauser: {isPaused, setPaused},
+    pauser: {isPaused, setPaused, singleStep, getRunningThread},
+    monitorView: makeMonitorView(store),
+    username: {
+      get: () => getGUI().tw.username,
+      set: (username) => {
+        store.dispatch(setUsername(username));
+        store.dispatch(setUsernameInvalid(false));
+      }
+    },
     getTitle: () => getGUI().projectTitle,
     onJournal: (count) => pane.setEdits(count)
   });

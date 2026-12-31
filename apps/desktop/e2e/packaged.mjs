@@ -24,7 +24,7 @@ const mcp = startMcp({
 let failed = false;
 try {
   await mcp.initialize();
-  assert.equal((await mcp.request('tools/list')).tools.length, 14);
+  assert.equal((await mcp.request('tools/list')).tools.length, 21);
   const deadline = Date.now() + 120000;
   let state;
   for (;;) {
