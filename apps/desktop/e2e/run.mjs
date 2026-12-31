@@ -132,7 +132,8 @@ try {
     await page.waitForSelector('[class*="sprite-selector_sprite-selector"]', {state: 'visible'});
     const before = [await box(CODE), await box(STAGE)];
     const pane = await box('[class*="gui_target-wrapper"]');
-    await sleep(500);
+    // Software rendering reaches the screen late.
+    await sleep(3000);
     screenshot('1-sprites');
     await tab('t3');
     await page.waitForSelector('[class*="sprite-selector_sprite-selector"]', {state: 'hidden'});
@@ -191,7 +192,7 @@ try {
     assert.ok(edit.ok, edit.text);
     await until('the new text', async () => (await canvasText()).includes('from the agent'));
     assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
-    await sleep(500);
+    await sleep(1500);
     screenshot('4-agent-edit');
     // The undo button is showing now. It must not push the column wider, not even next to a small stage.
     const undo = '[data-agentwarp-undo]';
@@ -209,7 +210,7 @@ try {
     await until('the small stage', async () => (await widths())[1] > large[1]);
     const small = await widths();
     assert.equal(small[0], small[1]);
-    await sleep(500);
+    await sleep(1500);
     screenshot('4-small-stage');
     await page.click(`button[title="${stageSize}"]`);
     await until('the large stage', async () => (await widths())[1] === large[1]);
@@ -275,7 +276,7 @@ try {
     const write = await mcp.tool('write_costume', {sprite, costume, rev, svg});
     assert.ok(write.ok, write.text);
     assert.match((await mcp.tool('read_costume', {sprite})).text, /ff4d6a/);
-    await sleep(500);
+    await sleep(1500);
     screenshot('5-costume');
     assert.ok((await mcp.tool('undo_edit')).ok);
     assert.equal(JSON.parse((await mcp.tool('read_costume', {sprite})).content[0].text).rev, rev);
