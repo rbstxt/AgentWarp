@@ -35,5 +35,11 @@ app.on('render-process-gone', (event, webContents, details) => {
 });
 
 app.on('child-process-gone', (event, details) => {
+  // Chromium starts its helpers (audio, storage, …) again by itself. The message would hold up the
+  // whole app until someone clicks it away: menus, saving, and every call of an agent.
+  if (details.type === 'Utility') {
+    console.error(`AgentWarp: helper process ${details.serviceName || details.name || ''} ended (${details.reason}, ${details.exitCode})`);
+    return;
+  }
   showCrashMessage(null, details.type, details.exitCode, details.reason);
 });

@@ -251,6 +251,15 @@ try {
     await until('the large stage', async () => (await widths())[1] === large[1]);
   });
 
+  await step('agents search all sprites, and hear about what an edit leaves unconnected', async () => {
+    const add = await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenFlagClicked(() => {\n  broadcast("nobody listens");\n});'}]});
+    assert.match(add.text, /check: message "nobody listens" is sent, but no script receives it \(.* script a\d+\)/);
+    const found = await mcp.tool('search_project', {find: 'nobody listens'});
+    assert.match(found.text, /^message "nobody listens"[^]*sent in .* script a\d+: broadcast\("nobody listens"\);/);
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.doesNotMatch((await mcp.tool('search_project', {find: 'nobody listens'})).text, /sent in/);
+  });
+
   await step('a running project keeps running through an edit, with its timer', async () => {
     assert.ok((await mcp.tool('control', {action: 'start'})).ok);
     const running = await until('the project', async () => {
