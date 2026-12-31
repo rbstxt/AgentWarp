@@ -1,7 +1,8 @@
-// AgentWarp: T3 Code in the editor. There is one T3, and it can be in one of three places:
+// AgentWarp: T3 Code in the editor. There is one T3, and it can be in one of four places:
 //  - under the stage, where "Sprites / T3" tabs switch the whole area
 //  - in place of the code area, with a "T3 Code" tab next to Code, Costumes and Sounds. The stage and
 //    the sprites stay next to it
+//  - in place of the block palette, left of the code. The border between them can be dragged
 //  - large, over everything below the menu bar
 //
 // The stage above and the width of the code area are never touched. T3 Code is a native view the
@@ -9,10 +10,18 @@
 // showing. Switching to the sprites hides that view without unloading it, so the conversation,
 // the unsent draft and running tasks are still there when it comes back.
 //
-// The last two only lie over the editor, which stays as it is, in its size.
+// The code tab and large T3 only lie over the editor, which stays as it is, in its size. Next to the
+// code, the workspace is moved so far to the right that its palette is out of sight behind T3, and
+// starts where T3 ends.
 import styles from './pane.css';
 
 const STORAGE_KEY = 'agentwarp:pane';
+const LEFT_KEY = 'agentwarp:left';
+const LEFT_WIDTH_KEY = 'agentwarp:left-width';
+const LEFT_WIDTH = 380;
+const MIN_LEFT_WIDTH = 240;
+/** What always stays of the code. */
+const MIN_CODE_WIDTH = 160;
 /** Keys that would change blocks hidden behind T3. */
 const EDITING_KEYS = new Set(['delete', 'backspace']);
 const EDITING_SHORTCUTS = new Set(['z', 'y', 'x', 'c', 'v']);
@@ -22,6 +31,10 @@ const STRINGS = {
   ja: {
     sprites: 'スプライト',
     t3: 'T3',
+    blocks: 'ブロックパレット',
+    toT3: 'ブロックパレットの場所に T3 Code を表示',
+    divider: 'T3 Code の幅（ダブルクリックで元の幅）',
+    trash: 'ここで離すとブロックを削除',
     undo: (n) => `↶ AIの編集 (${n})`,
     undoTitle: 'エージェントの最後の編集だけを元に戻します。自分の編集はそのまま残ります。',
     menu: 'T3 の接続と設定',
@@ -31,6 +44,10 @@ const STRINGS = {
   en: {
     sprites: 'Sprites',
     t3: 'T3',
+    blocks: 'Block palette',
+    toT3: 'Show T3 Code in place of the block palette',
+    divider: 'Width of T3 Code (double-click to reset)',
+    trash: 'Drop here to delete',
     undo: (n) => `↶ AI edits (${n})`,
     undoTitle: "Undo only the agent's last edit. Your own edits stay.",
     menu: 'T3 connection and settings',
@@ -39,10 +56,23 @@ const STRINGS = {
   }
 };
 
-export default ({getLocale, onUndo}) => {
+const remember = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch (e) {
+    // only remembered for this window then
+  }
+};
+
+export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo}) => {
   let tab = 't3';
+  /** T3 is in place of the block palette. */
+  let left = false;
+  let leftWidth = LEFT_WIDTH;
   try {
     if (localStorage.getItem(STORAGE_KEY) === 'sprites') tab = 'sprites';
+    left = localStorage.getItem(LEFT_KEY) === 't3';
+    leftWidth = Number(localStorage.getItem(LEFT_WIDTH_KEY)) || LEFT_WIDTH;
   } catch (e) {
     // use the default
   }
@@ -76,9 +106,9 @@ export default ({getLocale, onUndo}) => {
   undo.dataset.agentwarpUndo = '';
   const size = button(() => {
     expanded = !expanded;
-    if (expanded) select('t3');
-    else update();
+    if (expanded && !left && !main) select('t3');
     render();
+    update();
   });
   size.className = styles.action;
   size.dataset.agentwarpExpand = '';
@@ -101,6 +131,102 @@ export default ({getLocale, onUndo}) => {
   const area = document.createElement('div');
   area.className = styles.area;
   area.dataset.agentwarpArea = '';
+
+  /** Lies where the block palette was. */
+  const panel = document.createElement('div');
+  panel.className = styles.left;
+  panel.dataset.agentwarpLeft = '';
+  const panelBar = document.createElement('div');
+  panelBar.className = styles.bar;
+  panelBar.setAttribute('role', 'tablist');
+  const toBlocks = button(() => setLeft(false));
+  toBlocks.dataset.agentwarpToBlocks = '';
+  toBlocks.setAttribute('role', 'tab');
+  toBlocks.setAttribute('aria-selected', 'false');
+  const panelT3 = button(() => {});
+  panelT3.textContent = 'T3 Code';
+  panelT3.setAttribute('role', 'tab');
+  panelT3.setAttribute('aria-selected', 'true');
+  panelBar.append(toBlocks, panelT3);
+  const trash = document.createElement('div');
+  trash.className = styles.trash;
+  const divider = document.createElement('div');
+  divider.className = styles.divider;
+  divider.dataset.agentwarpDivider = '';
+  divider.tabIndex = 0;
+  divider.setAttribute('role', 'separator');
+  divider.setAttribute('aria-orientation', 'vertical');
+  panel.append(panelBar, trash, divider);
+
+  /** Below the block categories: brings T3 there. */
+  const toT3 = button(() => setLeft(true));
+  toT3.className = styles.toT3;
+  toT3.dataset.agentwarpToT3 = '';
+  toT3.innerHTML = `${ICON}<span>T3 Code</span>`;
+
+  const setLeft = (value) => {
+    left = value;
+    main = false;
+    expanded = false;
+    // There is one T3: the sprites come back below the stage.
+    if (left) {
+      tab = 'sprites';
+      remember(STORAGE_KEY, tab);
+    }
+    remember(LEFT_KEY, left ? 't3' : 'blocks');
+    render();
+    update();
+  };
+
+  const setLeftWidth = (width) => {
+    leftWidth = Math.round(width);
+    update();
+  };
+  const saveLeftWidth = () => {
+    // The code may have left less room than was asked for.
+    leftWidth = panel.offsetWidth || leftWidth;
+    remember(LEFT_WIDTH_KEY, String(leftWidth));
+  };
+  let grab = null;
+  let pointerX = 0;
+  let frame = 0;
+  // The pointer stays with the divider, also where the native view is.
+  divider.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    divider.setPointerCapture(event.pointerId);
+    grab = panel.offsetWidth - event.clientX;
+    divider.classList.add(styles.dragging);
+  });
+  divider.addEventListener('pointermove', (event) => {
+    if (grab === null) return;
+    pointerX = event.clientX;
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (grab !== null) setLeftWidth(Math.max(MIN_LEFT_WIDTH, pointerX + grab));
+    });
+  });
+  const release = (event) => {
+    if (grab === null) return;
+    if (event.type === 'pointerup') setLeftWidth(Math.max(MIN_LEFT_WIDTH, event.clientX + grab));
+    grab = null;
+    divider.classList.remove(styles.dragging);
+    saveLeftWidth();
+  };
+  divider.addEventListener('pointerup', release);
+  divider.addEventListener('lostpointercapture', release);
+  divider.addEventListener('dblclick', () => {
+    setLeftWidth(LEFT_WIDTH);
+    saveLeftWidth();
+  });
+  divider.addEventListener('keydown', (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    event.stopPropagation();
+    setLeftWidth(Math.max(MIN_LEFT_WIDTH, panel.offsetWidth + (event.key === 'ArrowLeft' ? -20 : 20)));
+    saveLeftWidth();
+  });
 
   /** The tab next to Code, Costumes and Sounds. React knows nothing about it, like tabs of addons. */
   const mainTab = document.createElement('li');
@@ -131,6 +257,7 @@ export default ({getLocale, onUndo}) => {
   const place = () => {
     if (expanded) return 'cover';
     if (main) return 'area';
+    if (left && !isRtl()) return 'left';
     return tab === 't3' ? 'pane' : null;
   };
 
@@ -164,7 +291,7 @@ export default ({getLocale, onUndo}) => {
     const strings = String(getLocale()).startsWith('ja') ? STRINGS.ja : STRINGS.en;
     for (const name of Object.keys(tabs)) {
       tabs[name].textContent = strings[name];
-      tabs[name].setAttribute('aria-selected', String((place() === 'area' ? 'sprites' : tab) === name));
+      tabs[name].setAttribute('aria-selected', String((['area', 'left'].includes(place()) ? 'sprites' : tab) === name));
     }
     undo.hidden = edits === 0;
     undo.textContent = strings.undo(edits);
@@ -173,6 +300,11 @@ export default ({getLocale, onUndo}) => {
     size.title = expanded ? strings.shrink : strings.expand;
     size.setAttribute('aria-label', size.title);
     size.setAttribute('aria-pressed', String(expanded));
+    toBlocks.textContent = strings.blocks;
+    toT3.title = strings.toT3;
+    divider.title = strings.divider;
+    divider.setAttribute('aria-label', strings.divider);
+    trash.textContent = strings.trash;
     menu.title = strings.menu;
     menu.setAttribute('aria-label', strings.menu);
   };
@@ -180,22 +312,31 @@ export default ({getLocale, onUndo}) => {
   const select = (name) => {
     tab = name;
     if (name === 't3') {
-      if (!expanded) main = false; // T3 moves down here
+      if (!expanded) {
+        // T3 moves down here
+        main = false;
+        left = false;
+        remember(LEFT_KEY, 'blocks');
+      }
     } else if (expanded) {
       expanded = false;
       main = false;
     }
-    try {
-      localStorage.setItem(STORAGE_KEY, name);
-    } catch (e) {
-      // only remembered for this window then
-    }
+    remember(STORAGE_KEY, name);
     render();
     update();
   };
 
   /** A native view covers everything, so step aside for modals, menus and the full screen stage. */
   const isCovered = (rect) => {
+    // Menus of blocks open next to the block, anywhere.
+    for (const element of document.querySelectorAll('.blocklyDropDownDiv, .blocklyWidgetDiv')) {
+      const other = element.getBoundingClientRect();
+      if (
+        other.width > 0 && other.height > 0 && getComputedStyle(element).visibility !== 'hidden' &&
+        other.left < rect.right && other.right > rect.left && other.top < rect.bottom && other.bottom > rect.top
+      ) return true;
+    }
     const isOther = (x, y) => {
       const element = document.elementFromPoint(x, y);
       return element !== null && element !== host;
@@ -204,8 +345,65 @@ export default ({getLocale, onUndo}) => {
     const ys = [rect.top + 4, rect.top + (rect.height / 2), rect.bottom - 4];
     if (xs.some((x) => ys.some((y) => isOther(x, y)))) return true;
     // Menus of the menu bar hang into T3 from above when it is large, and are narrower than the steps so far.
-    for (let x = rect.left + 4; (expanded || main) && x < rect.right; x += 60) if (isOther(x, rect.top + 4)) return true;
+    for (let x = rect.left + 4; (expanded || main || left) && x < rect.right; x += 60) if (isOther(x, rect.top + 4)) return true;
     return false;
+  };
+
+  /** A block or comment is being dragged over T3 on the left, where the palette would delete it. */
+  let trashing = false;
+  const isDraggingBlock = () => {
+    const workspace = getWorkspace();
+    const gesture = workspace && workspace.currentGesture_;
+    return !!gesture && !!(gesture.isDraggingBlock_ || gesture.isDraggingBubble_);
+  };
+  /** The palette is out of sight, so what counts as dropping on it is dropping on T3. */
+  const adoptDeleteArea = (workspace) => {
+    if (workspace.agentwarpDeleteArea) return;
+    workspace.agentwarpDeleteArea = true;
+    const original = workspace.isDeleteArea;
+    workspace.isDeleteArea = function (event) {
+      if (place() !== 'left' || !panel.isConnected) return original.call(this, event);
+      // Blockly.DELETE_AREA_TOOLBOX and DELETE_AREA_NONE
+      return event.clientX < panel.getBoundingClientRect().right ? 2 : null;
+    };
+  };
+
+  let lastShift = '';
+  /** Put T3 or the button that brings it where the palette is. */
+  const placeLeft = (where) => {
+    const blocks = document.querySelector('[class*="gui_blocks-wrapper"]');
+    const workspace = getWorkspace();
+    const {body} = document;
+    const rtl = isRtl();
+    if (blocks && !rtl) {
+      const extensions = blocks.parentNode.querySelector('[class*="gui_extension-button-container"]');
+      if (toT3.parentNode !== blocks) blocks.appendChild(toT3);
+      if (extensions && extensions.offsetHeight) body.style.setProperty('--aw-extensions', `${extensions.offsetHeight}px`);
+    } else {
+      toT3.remove();
+    }
+    body.classList.toggle('aw-to-t3', !!blocks && !rtl);
+    // Behind the T3 Code tab and large T3, the code stays where it is.
+    const on = !!blocks && !!workspace && left && !rtl;
+    body.classList.toggle('aw-t3-left', on);
+    if (!on) panel.remove();
+    else if (panel.parentNode !== blocks) blocks.appendChild(panel);
+    trashing = on && where === 'left' && trashing && isDraggingBlock();
+    body.classList.toggle('aw-t3-trash', trashing);
+    // Hidden behind another tab of the editor, there is nothing to measure. This runs again after that.
+    if (!workspace || !blocks || !blocks.offsetWidth || !blocks.contains(workspace.getParentSvg())) return;
+    adoptDeleteArea(workspace);
+    let shift = '';
+    if (on) {
+      const palette = workspace.toolbox_ ? workspace.toolbox_.getWidth() : 0;
+      const width = Math.max(MIN_LEFT_WIDTH, Math.min(leftWidth, blocks.offsetWidth - MIN_CODE_WIDTH));
+      body.style.setProperty('--aw-left', `${width}px`);
+      body.style.setProperty('--aw-palette', `${palette}px`);
+      shift = `${width} ${palette}`;
+    }
+    if (shift === lastShift) return;
+    lastShift = shift;
+    resizeWorkspace(workspace);
   };
 
   const update = () => {
@@ -213,9 +411,11 @@ export default ({getLocale, onUndo}) => {
     const list = wrapper && placeMainTab();
     if (main && !list) main = false;
     const where = place();
+    if (wrapper) placeLeft(where);
+    else lastShift = '';
     if (wrapper) {
       const barParent = expanded ? cover : wrapper;
-      const hostParent = where === 'area' ? area : barParent;
+      const hostParent = where === 'area' ? area : where === 'left' && panel.isConnected ? panel : barParent;
       if (where === 'area') {
         const top = `${list.offsetTop + list.offsetHeight}px`;
         if (area.style.top !== top) area.style.top = top;
@@ -241,7 +441,7 @@ export default ({getLocale, onUndo}) => {
     cover.hidden = !wrapper;
     document.body.classList.toggle('aw-t3-open', !!wrapper && where === 'pane');
     let layout = {visible: false};
-    if (wrapper && where) {
+    if (wrapper && where && !trashing) {
       const rect = host.getBoundingClientRect();
       if (rect.width >= 80 && rect.height >= 80 && !isCovered(rect)) {
         layout = {
@@ -250,7 +450,8 @@ export default ({getLocale, onUndo}) => {
           y: rect.top,
           width: rect.width,
           height: rect.height,
-          wide: where !== 'pane',
+          wide: where === 'cover' || where === 'area',
+          leading: where === 'left',
           // What this was measured in: the window may have another size by the time this arrives.
           viewportWidth: window.innerWidth,
           viewportHeight: window.innerHeight
@@ -272,6 +473,13 @@ export default ({getLocale, onUndo}) => {
     if (target && (/^(input|textarea|select)$/i.test(target.tagName) || target.isContentEditable)) return;
     const key = event.key.toLowerCase();
     if (EDITING_KEYS.has(key) || ((event.ctrlKey || event.metaKey) && EDITING_SHORTCUTS.has(key))) event.stopImmediatePropagation();
+  }, true);
+  window.addEventListener('mousemove', (event) => {
+    if (place() !== 'left' || (!event.buttons && !trashing)) return;
+    const over = event.buttons !== 0 && panel.isConnected && event.clientX < panel.getBoundingClientRect().right && isDraggingBlock();
+    if (over === trashing) return;
+    trashing = over;
+    update();
   }, true);
   // Menus open on a click: T3 has to step aside at once.
   for (const type of ['mousedown', 'click']) document.addEventListener(type, () => requestAnimationFrame(() => update()), true);

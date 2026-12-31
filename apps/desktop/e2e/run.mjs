@@ -779,6 +779,191 @@ try {
     return `${area.width}x${area.height} at ${area.x},${area.y}; workspace ${place}, window resized ${resized}, costumes and back ${switched}`;
   });
 
+  await step('T3 takes the place of the block palette, and its border can be dragged', async () => {
+    const viewBounds = () => app.evaluate(({BrowserWindow}) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents)?.getBounds();
+    });
+    const near = (a, b, by = 1) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(a[key] - b[key]) <= by);
+    const atHost = async () => await t3Visible() && near(await viewBounds(), await box('[data-agentwarp-host]'));
+    const STAGE = '[class*="stage-wrapper_stage-canvas-wrapper"]';
+    const LEFT = '[data-agentwarp-left]';
+    const before = {place: await canvasPlace(), stage: await box(STAGE), code: await box('.injectionDiv'), wrapper: await box('[class*="gui_blocks-wrapper"]')};
+    /** Where the code starts on the screen: its scrollbar begins there. */
+    const codeStart = () => page.evaluate(() => {
+      const workspace = window.ScratchBlocks.getMainWorkspace();
+      return document.querySelector('.injectionDiv').getBoundingClientRect().left + workspace.getMetrics().absoluteLeft;
+    });
+    const button = await box('[data-agentwarp-to-t3]');
+    const extensions = await box('[class*="gui_extension-button-container"]');
+    assert.ok(Math.abs(button.y + button.height - extensions.y) <= 1 && button.width >= 60, JSON.stringify({button, extensions}));
+    await sleep(1000);
+    screenshot('15-palette');
+
+    await page.click('[data-agentwarp-to-t3]');
+    await until('T3 in place of the palette', async () => (await viewBounds()).x < 5 && await atHost());
+    await page.waitForSelector('[class*="sprite-selector_sprite-selector"]', {state: 'visible'});
+    const panel = await box(LEFT);
+    assert.equal(panel.width, 380);
+    assert.ok(Math.abs(await codeStart() - (panel.x + panel.width)) <= 2, 'the code starts where T3 ends');
+    assert.deepEqual(await box(STAGE), before.stage);
+    assert.equal(await inT3('window.agentwarpStillHere'), 1, 'the page was not reloaded');
+    assert.match(await inT3('document.body.innerText + [...document.querySelectorAll("textarea")].map((e) => e.value)'), /ジャンプを高くして/);
+    // Nothing folds it away, wherever the pointer is.
+    await page.mouse.move(900, 400);
+    await sleep(1500);
+    assert.ok(await atHost());
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.blocklyFlyout')).visibility), 'hidden');
+    screenshot('15-t3-left');
+
+    // The real pointer, which passes over the native view when T3 gets narrower.
+    const pointer = (...args) => execFileSync('xdotool', args.map(String));
+    const origin = await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].getContentBounds());
+    const widths = [];
+    const drag = async (to) => {
+      const divider = await box('[data-agentwarp-divider]');
+      const [x, y] = [Math.round(origin.x + divider.x + 4), Math.round(origin.y + divider.y + 200)];
+      const target = Math.round(origin.x + panel.x + to - 4);
+      pointer('mousemove', x, y, 'mousedown', 1);
+      for (let i = 1; i <= 10; i++) {
+        pointer('mousemove', Math.round(x + ((target - x) * i / 10)), y + i);
+        await sleep(40);
+      }
+      pointer('mouseup', 1);
+      await until('T3 to follow the border', atHost);
+      widths.push((await box(LEFT)).width);
+      assert.ok(Math.abs(await codeStart() - (panel.x + widths.at(-1))) <= 2, 'the code follows');
+    };
+    await drag(560);
+    assert.ok(Math.abs(widths[0] - 560) <= 3, String(widths));
+    await sleep(1000);
+    screenshot('15-t3-left-wide');
+    await drag(300);
+    assert.ok(Math.abs(widths[1] - 300) <= 3, String(widths));
+    await sleep(1000);
+    screenshot('15-t3-left-narrow');
+    await drag(20);
+    assert.equal(widths[2], 240, 'it stays readable');
+    await drag(1400);
+    assert.ok(widths[3] <= before.wrapper.width - 160 + 1, `some code is left: ${widths[3]} of ${before.wrapper.width}`);
+    await page.locator('[data-agentwarp-divider]').dblclick();
+    await until('the usual width', async () => (await box(LEFT)).width === 380);
+
+    // It keeps its width when the window is resized.
+    const window = await page.evaluate(() => [innerWidth, innerHeight]);
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
+    await until('the lower view', async () => (await page.evaluate(() => innerHeight)) === 800 && await atHost());
+    assert.equal((await box(LEFT)).width, 380);
+    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), window);
+    await until('the old size', async () => (await page.evaluate(() => innerHeight)) === window[1] && await atHost());
+
+    // A block can be moved next to T3, and is deleted where the palette would delete it.
+    const blocks = () => page.evaluate(() => window.ScratchBlocks.getMainWorkspace().getAllBlocks().length);
+    const made = await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenKeyPressed("j", () => {\n  say("next to T3");\n});'}]});
+    assert.ok(made.ok, made.text);
+    const id = await until('the new script', () => page.evaluate(() => {
+      const workspace = window.ScratchBlocks.getMainWorkspace();
+      const block = workspace.getTopBlocks().find((b) => b.toString().includes('next to T3'));
+      if (block) workspace.centerOnBlock(block.id);
+      return block && block.id;
+    }));
+    const grip = async () => {
+      const rect = await page.evaluate((i) => {
+        const {left, top} = window.ScratchBlocks.getMainWorkspace().getBlockById(i).getSvgRoot().getBoundingClientRect();
+        return {left, top};
+      }, id);
+      return [rect.left + 10, rect.top + 30];
+    };
+    const count = await blocks();
+    let [x, y] = await grip();
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 60, y + 40, {steps: 5});
+    assert.equal(await t3Visible(), true);
+    await page.mouse.up();
+    assert.equal(await blocks(), count);
+    [x, y] = await grip();
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(200, y, {steps: 10});
+    await until('T3 to step aside', async () => !(await t3Visible()));
+    await sleep(1000);
+    screenshot('15-t3-left-delete');
+    await page.mouse.move(x, y, {steps: 10});
+    await until('T3 to come back', t3Visible);
+    await page.mouse.move(200, y, {steps: 10});
+    await page.mouse.up();
+    await until('the script to be deleted', async () => (await blocks()) < count);
+    await until('T3 to come back', atHost);
+
+    // The costumes have their own list there. T3 is back with the code.
+    const tabs = page.locator('ul[class*="gui_tab-list"] > li');
+    await tabs.nth(1).click();
+    await until('the costumes without T3', async () => !(await t3Visible()));
+    await tabs.nth(0).click();
+    await until('T3 next to the code', atHost);
+    assert.ok(Math.abs(await codeStart() - (panel.x + 380)) <= 2);
+    // The T3 Code tab and large T3 lie over it and go back to it.
+    await page.click('[data-agentwarp-main-tab]');
+    await until('T3 over the code', async () => (await viewBounds()).width > 600);
+    await tabs.nth(0).click();
+    await until('T3 next to the code', async () => (await viewBounds()).width < 400 && await atHost());
+    await page.click('[data-agentwarp-expand]');
+    await until('large T3', async () => (await viewBounds()).width > 1200);
+    await page.click('[data-agentwarp-expand]');
+    await until('T3 next to the code', async () => (await viewBounds()).width < 400 && await atHost());
+
+    // And back: with nothing moved in between, the code is where it was.
+    await page.click('[data-agentwarp-to-blocks]');
+    await until('T3 to hide', async () => !(await t3Visible()));
+    assert.deepEqual(await box('.injectionDiv'), before.code);
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.blocklyFlyout')).visibility), 'visible');
+    const start = await canvasPlace();
+    await page.click('[data-agentwarp-to-t3]');
+    await until('T3 in place of the palette', atHost);
+    await page.click('[data-agentwarp-to-blocks]');
+    await until('T3 to hide', async () => !(await t3Visible()));
+    assert.equal(await canvasPlace(), start, 'the code did not scroll');
+    // The tab below the stage takes T3 there.
+    await page.click('[data-agentwarp-to-t3]');
+    await until('T3 in place of the palette', atHost);
+    await tab('t3');
+    await until('T3 under the stage', async () => (await viewBounds()).x > 600 && await atHost());
+    assert.equal(await page.locator(LEFT).count(), 0);
+    assert.deepEqual([await box(STAGE), await box('.injectionDiv')], [before.stage, before.code]);
+    return `widths ${widths.join(', ')}`;
+  });
+
+  // The palette that folds away by itself folds as before, and does not take T3 with it.
+  await step('the auto-hiding palette folds, T3 in its place does not', async () => {
+    const flyout = () => page.evaluate(() => document.querySelector('.blocklyFlyout').getBoundingClientRect().right);
+    const open = await flyout();
+    const setAddon = (enabled) => page.evaluate((value) => window.agentwarpSetAddon('hide-flyout', value), enabled);
+    await setAddon(true);
+    await page.mouse.move(900, 300);
+    await until('the palette to fold', async () => (await flyout()) < open - 200);
+    await page.click('[data-agentwarp-to-t3]');
+    await until('T3 in place of the palette', async () => (await t3Visible()) && (await box('[data-agentwarp-left]')).width === 380);
+    for (const x of [100, 900, 100, 900]) {
+      await page.mouse.move(x, 300, {steps: 4});
+      await sleep(500);
+      assert.equal(await t3Visible(), true);
+      assert.equal((await box('[data-agentwarp-host]')).width, 372);
+    }
+    await sleep(1000);
+    screenshot('16-t3-left-folding');
+    await page.click('[data-agentwarp-to-blocks]');
+    await page.mouse.move(900, 300);
+    await until('the palette to be folded', async () => (await flyout()) < open - 200);
+    await page.mouse.move(30, 300, {steps: 4});
+    await until('the palette to unfold', async () => (await flyout()) > open - 5);
+    await sleep(1000);
+    screenshot('16-palette-folding');
+    await setAddon(false);
+    await tab('t3');
+    await until('the T3 view', t3Visible);
+  });
+
   await step('extensions: from the gallery at once, an agent\'s own only with the user\'s permission; and new versions of it', async () => {
     const vague = await mcp.tool('add_extension', {extension: 'Numerical Encoding'});
     assert.match(vague.text, /Did you mean .*Numerical Encoding V2/);

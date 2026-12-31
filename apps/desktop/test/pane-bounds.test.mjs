@@ -33,3 +33,9 @@ test('a large pane grows with the window on both sides', () => {
   assert.deepEqual(paneBounds(wide, 1, 1600, 1000), {x: 8, y: 86, width: 1584, height: 906});
   assert.deepEqual(paneBounds(wide, 1, 1100, 700), {x: 8, y: 86, width: 1084, height: 606});
 });
+
+test('a pane left of the code keeps its width, and its height follows the window', () => {
+  const leading = {x: 1, y: 126, width: 371, height: 760, viewportWidth: 1440, viewportHeight: 900, leading: true};
+  assert.deepEqual(paneBounds(leading, 1, 1600, 1000), {x: 1, y: 126, width: 371, height: 860});
+  assert.deepEqual(paneBounds(leading, 1, 1100, 700), {x: 1, y: 126, width: 371, height: 560});
+});

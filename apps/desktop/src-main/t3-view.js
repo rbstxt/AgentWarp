@@ -167,7 +167,7 @@ class T3View {
       }
       return;
     }
-    this.layout = {visible: true, x, y, width, height, viewportWidth, viewportHeight, wide: layout.wide === true};
+    this.layout = {visible: true, x, y, width, height, viewportWidth, viewportHeight, wide: layout.wide === true, leading: layout.leading === true};
     if (!this.view) this.create();
     this.place();
     this.view.setVisible(true);

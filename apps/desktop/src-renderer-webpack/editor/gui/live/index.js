@@ -41,20 +41,25 @@ const makeMonitorView = (store) => {
   };
 };
 
-/** Turn the debugger addon on, as the switch in the addon settings does. It stays on. */
-const enableDebugger = () => {
-  if (AddonSettings.getAddonEnabled('debugger')) return;
+/** Turn an addon on or off, as the switch in the addon settings does. It stays that way. */
+const setAddonEnabled = (id, enabled) => {
+  if (AddonSettings.getAddonEnabled(id) === enabled) return;
   const settings = JSON.parse(JSON.stringify(AddonSettings.store));
-  settings.debugger.enabled = true;
+  settings[id].enabled = enabled;
   AddonSettings.setStore(settings); // Starts the addon.
   AddonSettings.saveToLocalStorage();
   AddonChannels.changeChannel.postMessage({version: upstreamMeta.commit, store: AddonSettings.store});
 };
+const enableDebugger = () => setAddonEnabled('debugger', true);
+window.agentwarpSetAddon = setAddonEnabled; // for e2e/run.mjs
 
 const start = (store) => {
   const getGUI = () => store.getState().scratchGui;
   const pane = installPane({
     getLocale: () => store.getState().locales.locale,
+    isRtl: () => store.getState().locales.isRtl,
+    getWorkspace,
+    resizeWorkspace: (workspace) => getBlockly().svgResize(workspace),
     onUndo: () => live.call('undo').catch((error) => window.alert(error.message))
   });
   const live = new LiveEditor({
