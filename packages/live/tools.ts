@@ -169,7 +169,7 @@ export function createTools(call: Call): Tool[] {
                 'Each edit is {script, rev, code}: the whole new code of that script. Leave out script and rev to add a new script; code null deletes. Several edits apply together or not at all.',
                 'If the user changed a script since you read it, the edit is refused: read it again and redo your change on top of theirs.',
                 'Code: whenFlagClicked(() => { forever(() => { moveSteps(10); }); }); — vars.name and lists.name for data, define("jump %n", { warp: true }, (height = 10) => {...}) and call("jump %n", 5) for custom blocks, `// text` above a block for a comment. The arguments of call() go by position, so pass every one and write undefined for an empty slot; a boolean slot (%b, and the conditions of if, and, or, not) takes a boolean block or undefined, never a number or text. Keep the `// @a…` and `// @c…` lines. Copy the style of the scripts you read. New variables: create_variable first.',
-                'Debugger blocks: call("debugger: log %s", vars.x), and the same with warn, error, breakpoint (no %s), start timer, stop timer; read the output with debugger. They make the project run on the slower engine, so remove them when you are done. Blocks of extensions: block("opcode", { inputs: {…}, fields: {…} }), as add_extension or extensions lists them.',
+                'Debugger blocks (after debugger with action on): call("debugger: log %s", vars.x), and the same with warn, error, breakpoint (no %s), start timer, stop timer; read the output with debugger. They make the project run on the slower engine, so remove them when you are done. Blocks of extensions: block("opcode", { inputs: {…}, fields: {…} }), as add_extension or extensions lists them.',
             ].join('\n'),
             inputSchema: object({
                 sprite: string('Sprite name, or "Stage"'),
@@ -453,11 +453,11 @@ export function createTools(call: Call): Tool[] {
         {
             name: 'debugger',
             description: [
-                'TurboWarp\'s debugger. logs: what the debugger blocks in the scripts wrote (log, warn, error, breakpoint, timers), with where they are; pass since to get only what is new. clear: forget those logs (the user\'s debugger window keeps its own). threads: the scripts running now and the block each one is at. step: while paused, run the next block and stop again.',
+                'TurboWarp\'s debugger. on: turn the debugger addon on, which adds its blocks and window; do this first, it is off until someone turns it on, and stays on. logs: what the debugger blocks in the scripts wrote (log, warn, error, breakpoint, timers), with where they are; pass since to get only what is new. clear: forget those logs (the user\'s debugger window keeps its own). threads: the scripts running now and the block each one is at. step: while paused, run the next block and stop again.',
                 'Put the blocks in with edit_scripts: call("debugger: log %s", vars.x). A breakpoint pauses the project; go on with control resume. threads and step need the setting disableCompiler to be true before the project is started; set it back afterwards.',
             ].join('\n'),
             inputSchema: object({
-                action: { type: 'string', enum: ['logs', 'clear', 'threads', 'step'] },
+                action: { type: 'string', enum: ['on', 'logs', 'clear', 'threads', 'step'] },
                 since: number('Only logs after this number: next of the previous call'),
                 count: number('Blocks to step, up to 200. Default 1'),
             }, ['action']),
@@ -475,7 +475,7 @@ export function createTools(call: Call): Tool[] {
                     };
                 };
                 const lines: string[] = [JSON.stringify({ ...result, next })];
-                if (!available) lines.push('The debugger addon is off, so its blocks do nothing. The user can turn it on under Addons.');
+                if (!available) lines.push('The debugger addon is off, so its blocks do nothing. Turn it on with action on.');
                 for (const { id, count, ...log } of logs) lines.push(JSON.stringify({ n: id, ...(count > 1 ? { count } : {}), ...await where(log) }));
                 if (args.action === 'logs' && !logs.length) lines.push('No logs.');
                 if (threads.length) lines.push('threads:');

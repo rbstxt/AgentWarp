@@ -3,7 +3,7 @@
 // The debugger addon owns the blocks (log, warn, error, breakpoint, start and stop timer), the pause
 // button and its window. This only listens to those blocks as well, so the user's debugger window
 // shows everything as always.
-import {LiveError} from './live-util.mjs';
+import {LiveError, wait} from './live-util.mjs';
 
 const MARK = '\u200B\u200B';
 const LOGS = {[`${MARK}log${MARK} %s`]: 'log', [`${MARK}warn${MARK} %s`]: 'warn', [`${MARK}error${MARK} %s`]: 'error'};
@@ -82,11 +82,23 @@ export const debugMethods = {
     }));
   },
 
-  debug ({action, since = 0, count = 1}) {
+  _hasDebugger () {
+    return [...Object.keys(LOGS), BREAKPOINT, START_TIMER, STOP_TIMER].every((code) => !!this.vm.runtime.getAddonBlock(code));
+  },
+
+  async debug ({action, since = 0, count = 1}) {
     const {runtime} = this.vm;
+    if (action === 'on' && !this._hasDebugger()) {
+      if (!this.pauser || !this.pauser.enableDebugger) throw new LiveError('no-debugger', 'The debugger addon is not available here.');
+      await this._untilIdle();
+      this.pauser.enableDebugger();
+      const end = Date.now() + 10000;
+      while (!this._hasDebugger() && Date.now() < end) await wait(50);
+      if (!this._hasDebugger()) throw new LiveError('no-debugger', 'The debugger addon did not start. The user can turn it on under Addons.');
+    }
     const ttw = !!(this.vm.ttw && this.vm.ttw.session);
     if (action === 'step') {
-      if (!this.pauser || !this.pauser.singleStep) throw new LiveError('no-debugger', 'The debugger addon is not available. The user can turn it on under Addons.');
+      if (!this.pauser || !this.pauser.singleStep) throw new LiveError('no-debugger', 'The debugger is not available here.');
       if (!this._paused()) throw new LiveError('not-paused', 'Pause the project first (control, or a breakpoint block).');
       if (ttw || (runtime.threads.length && runtime.threads.every((t) => t.updateMonitor || t.isCompiled))) {
         throw new LiveError('compiled', 'Compiled scripts cannot be stepped through. Set disableCompiler to true with settings, start the project again, pause it, and step then. Set it back when you are done.');
@@ -95,15 +107,15 @@ export const debugMethods = {
       for (let i = 0; i < steps; i++) this.pauser.singleStep();
     } else if (action === 'clear') {
       this.logs = [];
-    } else if (action !== 'logs' && action !== 'threads') {
-      throw new LiveError('bad-action', 'action must be "logs", "clear", "threads" or "step"');
+    } else if (!['on', 'logs', 'threads'].includes(action)) {
+      throw new LiveError('bad-action', 'action must be "on", "logs", "clear", "threads" or "step"');
     }
     const stepping = action === 'step' && this.pauser.getRunningThread && this.pauser.getRunningThread();
     return {
       session: this.session,
       running: this._running(),
       paused: this._paused(),
-      available: Object.keys(LOGS).every((code) => !!runtime.getAddonBlock(code)),
+      available: this._hasDebugger(),
       logs: action === 'threads' ? [] : this.logs.filter((l) => l.id > since),
       next: this.nextLog - 1,
       ...(action === 'threads' || action === 'step' ? {threads: ttw ? [] : this._threads()} : {}),

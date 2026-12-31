@@ -91,7 +91,7 @@ export class LiveEditor {
    * @param {() => object|null} [options.getWorkspace] The main workspace, or null
    * @param {() => string} [options.getTitle] Project title
    * @param {(count: number) => void} [options.onJournal] Called when the number of undoable edits changes
-   * @param {{isPaused: () => boolean, setPaused: (paused: boolean) => void, singleStep: () => void}} [options.pauser]
+   * @param {{isPaused: () => boolean, setPaused: (paused: boolean) => void, singleStep: () => void, enableDebugger: () => void}} [options.pauser]
    *   The debugger's pause and step buttons
    * @param {object} [options.monitorView] How monitors look on the screen (see index.js)
    * @param {{get: () => string, set: (name: string) => void}} [options.username]

@@ -560,7 +560,7 @@ test('settings: change, save in the project, undo', async () => {
 /** What the debugger addon does when it starts. */
 function addDebugger(p: any) {
     const heard: any[] = [];
-    for (const [name, args] of [['\u200B\u200Blog\u200B\u200B %s', ['content']], ['\u200B\u200Bwarn\u200B\u200B %s', ['content']], ['\u200B\u200Berror\u200B\u200B %s', ['content']], ['\u200B\u200Bbreakpoint\u200B\u200B', []]] as any) {
+    for (const [name, args] of [['\u200B\u200Blog\u200B\u200B %s', ['content']], ['\u200B\u200Bwarn\u200B\u200B %s', ['content']], ['\u200B\u200Berror\u200B\u200B %s', ['content']], ['\u200B\u200Bbreakpoint\u200B\u200B', []], ['\u200B\u200Bstart timer\u200B\u200B %s', ['label']], ['\u200B\u200Bstop timer\u200B\u200B %s', ['label']]] as any) {
         p.vm.addAddonBlock({ procedureCode: name, arguments: args, callback: (a: any) => heard.push([name, a.content]) });
     }
     return heard;
@@ -568,7 +568,11 @@ function addDebugger(p: any) {
 
 test('debugger: agents write its blocks and read what they log', async () => {
     const p = await withScript();
-    const heard = addDebugger(p);
+    // Off until someone turns it on.
+    await assert.rejects(p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  call("debugger: breakpoint");\n});' }] }), /debugger addon is off/);
+    let heard: any[] = [];
+    p.live.pauser = { isPaused: () => false, setPaused() {}, enableDebugger: () => setTimeout(() => { heard = addDebugger(p); }, 30) };
+    assert.doesNotMatch(await p.use('debugger', { action: 'on' }), /addon is off/);
     const code = 'whenFlagClicked(() => {\n  repeat(3, () => {\n    call("debugger: log %s", xPosition());\n  });\n  call("debugger: error %s", "stop");\n  call("debugger: breakpoint");\n});';
     await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code }] });
     const mine = (await p.scripts('Sprite1')).find((s) => s.code.includes('debugger'))!;

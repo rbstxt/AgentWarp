@@ -126,6 +126,8 @@ export const extensionMethods = {
     if (loaded) return loaded;
     const wanted = String(extension).toLowerCase();
     const found = (await this._gallery()).find((e) => [e.id, e.slug, e.name].some((name) => String(name).toLowerCase() === wanted));
+    const near = found ? [] : (await this._gallery()).filter((e) => `${e.id} ${e.slug} ${e.name}`.toLowerCase().includes(wanted)).slice(0, 5);
+    if (near.length) throw new LiveError('bad-extension', `There is no extension called ${JSON.stringify(extension)}. Did you mean ${near.map((e) => `${e.name} (${e.id})`).join(', ')}?`);
     if (!found) throw new LiveError('bad-extension', `There is no extension called ${JSON.stringify(extension)}. Search for it with extensions, or give its https address or a file.`);
     return `${GALLERY}${found.slug}.js`;
   },

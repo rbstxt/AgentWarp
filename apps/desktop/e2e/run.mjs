@@ -342,7 +342,8 @@ try {
         blocks: blocks.length,
         // A block that was never rendered has no outline, only its labels on top of each other.
         halfDrawn: inDom.filter((g) => !(g.querySelector(':scope > .blocklyPath')?.getAttribute('d'))).length,
-        strays: inDom.length - blocks.length
+        // Blocks inside others that cannot be moved (shadows) do not count as draggable.
+        strays: inDom.length - blocks.filter((b) => b.isMovable()).length
       };
     });
     const proc = 'mix ( first: %s second: %s when: %b ) 50% | third: %s last one: %s';
@@ -611,6 +612,9 @@ try {
 
   await step('the debugger: logs, a breakpoint, threads and single steps', async () => {
     const settings = (changes) => mcp.tool('settings', {changes});
+    const on = await mcp.tool('debugger', {action: 'on'});
+    assert.ok(on.ok, on.text);
+    assert.doesNotMatch(on.text, /addon is off/);
     assert.ok((await settings({disableCompiler: true})).ok);
     const added = await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenKeyPressed("d", () => {\n  call("debugger: log %s", "one");\n  call("debugger: breakpoint");\n  call("debugger: warn %s", "two");\n  call("debugger: error %s", "three");\n});'}]});
     assert.ok(added.ok, added.text);
@@ -619,6 +623,8 @@ try {
     screenshot('10-debugger-blocks');
     timeline(await mcp.tool('play', {start: true, steps: [{key: 'd'}, {wait: 300}]}));
     assert.equal((await state()).paused, true, 'the breakpoint paused it');
+    await sleep(1000);
+    screenshot('10-debugger-window');
     const threads = await mcp.tool('debugger', {action: 'threads'});
     assert.match(threads.text, /"status":"paused"/);
     const logs = (await mcp.tool('debugger', {action: 'logs'})).text;
@@ -637,7 +643,7 @@ try {
     // The user's own debugger has them as well.
     assert.match(await page.evaluate(() => document.querySelector('.sa-debugger-tab-content')?.textContent ?? ''), /three/);
     assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
-    await page.evaluate(() => document.querySelector('.sa-debugger-interface .sa-debugger-header-buttons')?.lastElementChild?.click());
+    await page.evaluate(() => document.querySelector('.sa-debugger-interface [class*="close-button_close-button"]').click());
     assert.ok((await mcp.tool('undo_edit')).ok);
     assert.ok((await mcp.tool('undo_edit')).ok);
     return `${steps.length} steps to the next log`;
@@ -689,7 +695,9 @@ try {
   });
 
   await step('extensions: from the gallery at once, an agent\'s own only with the user\'s permission; and new versions of it', async () => {
-    const gallery = await mcp.tool('add_extension', {extension: 'Numerical Encoding'});
+    const vague = await mcp.tool('add_extension', {extension: 'Numerical Encoding'});
+    assert.match(vague.text, /Did you mean .*Numerical Encoding V2/);
+    const gallery = await mcp.tool('add_extension', {extension: 'Numerical Encoding V2'});
     assert.ok(gallery.ok, gallery.text);
     const file = path.join(temporary, 'calc.js');
     const write = (text, factor) => fs.writeFileSync(file, `Scratch.extensions.register(new class {

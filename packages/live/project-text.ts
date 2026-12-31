@@ -340,7 +340,9 @@ export function planEdits(snapshot: Snapshot, edits: EditRequest[]): EditPlan {
         const plan = known(snapshot, () => buildPlan(withAddons(snapshot), marked));
         return { ...plan, warnings: plan.warnings.map(hideMarks) };
     } catch (error) {
-        throw error instanceof EditError ? new EditError(hideMarks(error.message)) : error;
+        if (!(error instanceof EditError)) throw error;
+        const off = DEBUGGER_BLOCKS.some((b) => error.message.includes(`${JSON.stringify(b.proccode)} doesn't match`));
+        throw new EditError(hideMarks(error.message) + (off ? '\nThe debugger addon is off. Turn it on with debugger, action on, and try again.' : ''));
     }
 }
 

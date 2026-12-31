@@ -1,5 +1,8 @@
 // AgentWarp: connects the live editing core to this editor window, and the pane under the stage.
+import AddonChannels from 'scratch-gui/src/addons/channels';
+import upstreamMeta from 'scratch-gui/src/addons/generated/upstream-meta.json';
 import AddonHooks from 'scratch-gui/src/addons/hooks';
+import AddonSettings from 'scratch-gui/src/addons/settings-store-singleton';
 import {getRunningThread, isPaused, setPaused, singleStep} from 'scratch-gui/src/addons/addons/debugger/module.js';
 import {setUsername, setUsernameInvalid} from 'scratch-gui/src/reducers/tw';
 import sb3 from 'scratch-vm/src/serialization/sb3';
@@ -38,6 +41,16 @@ const makeMonitorView = (store) => {
   };
 };
 
+/** Turn the debugger addon on, as the switch in the addon settings does. It stays on. */
+const enableDebugger = () => {
+  if (AddonSettings.getAddonEnabled('debugger')) return;
+  const settings = JSON.parse(JSON.stringify(AddonSettings.store));
+  settings.debugger.enabled = true;
+  AddonSettings.setStore(settings); // Starts the addon.
+  AddonSettings.saveToLocalStorage();
+  AddonChannels.changeChannel.postMessage({version: upstreamMeta.commit, store: AddonSettings.store});
+};
+
 const start = (store) => {
   const getGUI = () => store.getState().scratchGui;
   const pane = installPane({
@@ -49,7 +62,7 @@ const start = (store) => {
     sb3,
     getBlockly,
     getWorkspace,
-    pauser: {isPaused, setPaused, singleStep, getRunningThread},
+    pauser: {isPaused, setPaused, singleStep, getRunningThread, enableDebugger},
     monitorView: makeMonitorView(store),
     username: {
       get: () => getGUI().tw.username,
