@@ -1,0 +1,28 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+const {paneBounds} = createRequire(import.meta.url)('../src-main/pane-bounds.js');
+
+const layout = {x: 949, y: 496, width: 482, height: 395, viewportWidth: 1440, viewportHeight: 900};
+
+test('at the size it was measured, the view is exactly on the box', () => {
+  assert.deepEqual(paneBounds(layout, 1, 1440, 900), {x: 949, y: 496, width: 482, height: 395});
+});
+
+test('an old report lands where the box is in the window as it is now', () => {
+  assert.deepEqual(paneBounds(layout, 1, 1600, 1000), {x: 1109, y: 496, width: 482, height: 495});
+  assert.deepEqual(paneBounds(layout, 1, 1200, 800), {x: 709, y: 496, width: 482, height: 295});
+});
+
+test('the edges stay put at fractional zoom', () => {
+  for (let width = 1500; width < 1560; width++) {
+    const b = paneBounds({...layout, viewportWidth: 1440.5}, 1.1, width, 990);
+    assert.ok(Math.abs((width - b.x - b.width) - (9.5 * 1.1)) <= 0.5 + 1e-9, String(width));
+  }
+});
+
+test('a page wider than the window stays pinned to the left; nothing goes negative', () => {
+  const wide = {...layout, viewportWidth: 1000};
+  assert.equal(paneBounds(wide, 1, 980, 900).x, 949);
+  assert.deepEqual(paneBounds(layout, 1, 1440, 300), {x: 949, y: 300, width: 482, height: 0});
+});

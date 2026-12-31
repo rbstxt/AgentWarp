@@ -178,6 +178,40 @@ try {
     assert.equal(await inT3('window.agentwarpStillHere'), 1, 'the page was not reloaded');
   });
 
+  await step('the T3 view moves together with the window while it is resized', async () => {
+    const gaps = await app.evaluate(async ({BrowserWindow}) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      const view = window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents && v.getVisible());
+      const gap = () => {
+        const [width, height] = window.getContentSize();
+        const b = view.getBounds();
+        return `right ${width - b.x - b.width}, bottom ${height - b.y - b.height}, width ${b.width}`;
+      };
+      const seen = [gap()];
+      // Runs right after the app's own handler, long before the page can have measured anything.
+      const record = () => seen.push(gap());
+      window.on('resize', record);
+      for (let i = 0; i < 40; i++) {
+        window.setContentSize(1440 - ((i * 37) % 300), 900 - ((i * 23) % 150));
+        await new Promise((resolve) => setTimeout(resolve, 15));
+      }
+      window.setContentSize(1440, 900);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      window.off('resize', record);
+      seen.push(gap());
+      return seen;
+    });
+    assert.ok(gaps.length > 10, `only ${gaps.length} resizes`);
+    assert.deepEqual([...new Set(gaps)], [gaps[0]]);
+    const host = await box('[data-agentwarp-host]');
+    const bounds = await app.evaluate(({BrowserWindow}) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents && v.getVisible()).getBounds();
+    });
+    for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(host[key] - bounds[key]) <= 1, JSON.stringify({host, bounds}));
+    return `${gaps.length} positions, ${gaps[0]}`;
+  });
+
   await step('an agent edit shows up in the open editor, without moving anything', async () => {
     sprite = (await state()).targets.find((t) => !t.isStage).name;
     const add = await mcp.tool('edit_scripts', {sprite, summary: 'first', edits: [

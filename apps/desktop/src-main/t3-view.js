@@ -17,6 +17,7 @@ const {writeFileAtomic} = require('./atomic-write-stream');
 const openExternal = require('./open-external');
 const getShellPath = require('./shell-path');
 const {getMcpConfig} = require('./mcp-config');
+const {paneBounds} = require('./pane-bounds');
 const {parseOrigin, isLoopback, discoverOrigin, parsePairingLink, restorablePath} = require('./t3-address');
 
 const PARTITION = 'persist:t3';
@@ -137,6 +138,8 @@ class T3View {
 
     editor.ipc.on('agentwarp-t3-layout', (event, layout) => this.setLayout(layout));
     editor.ipc.on('agentwarp-t3-menu', () => this.showMenu());
+    // In step with the window, without waiting for the page to measure itself again.
+    this.window.on('resize', () => this.place());
     this.window.on('closed', () => this.destroy());
   }
 
@@ -153,7 +156,8 @@ class T3View {
   /** Where the page under the stage wants the view. Hiding never unloads it. */
   setLayout (layout) {
     if (this.window.isDestroyed() || !layout) return;
-    const numbers = [layout.x, layout.y, layout.width, layout.height];
+    const {x, y, width, height, viewportWidth, viewportHeight} = layout;
+    const numbers = [x, y, width, height, viewportWidth, viewportHeight];
     if (!layout.visible || !numbers.every((n) => Number.isFinite(n))) {
       this.layout = {visible: false};
       if (this.view && this.view.getVisible()) {
@@ -163,19 +167,16 @@ class T3View {
       }
       return;
     }
-    this.layout = {visible: true, x: layout.x, y: layout.y, width: layout.width, height: layout.height};
+    this.layout = {visible: true, x, y, width, height, viewportWidth, viewportHeight};
     if (!this.view) this.create();
-    const zoom = this.window.webContents.getZoomFactor();
-    const [windowWidth, windowHeight] = this.window.getContentSize();
-    const x = Math.max(0, Math.round(layout.x * zoom));
-    const y = Math.max(0, Math.round(layout.y * zoom));
-    this.view.setBounds({
-      x,
-      y,
-      width: Math.max(0, Math.min(Math.round(layout.width * zoom), windowWidth - x)),
-      height: Math.max(0, Math.min(Math.round(layout.height * zoom), windowHeight - y))
-    });
+    this.place();
     this.view.setVisible(true);
+  }
+
+  place () {
+    if (!this.view || !this.layout.visible || this.window.isDestroyed()) return;
+    const zoom = this.window.webContents.getZoomFactor();
+    this.view.setBounds(paneBounds(this.layout, zoom, ...this.window.getContentSize()));
   }
 
   create () {

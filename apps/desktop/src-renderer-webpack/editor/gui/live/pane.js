@@ -119,7 +119,16 @@ export default ({getLocale, onUndo}) => {
     if (wrapper && tab === 't3') {
       const rect = host.getBoundingClientRect();
       if (rect.width >= 80 && rect.height >= 80 && !isCovered(rect)) {
-        layout = {visible: true, x: rect.left, y: rect.top, width: rect.width, height: rect.height};
+        layout = {
+          visible: true,
+          x: rect.left,
+          y: rect.top,
+          width: rect.width,
+          height: rect.height,
+          // What this was measured in: the window may have another size by the time this arrives.
+          viewportWidth: window.innerWidth,
+          viewportHeight: window.innerHeight
+        };
       }
     }
     const key = JSON.stringify(layout);
