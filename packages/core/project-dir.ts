@@ -33,7 +33,7 @@ import {
     type Placement,
     type TargetDecls,
 } from './reconcile.ts';
-import { assetFileName, md5extFor, probeImageSize, probeWavInfo, sanitizeSegment } from './assets.ts';
+import { assetFileName, md5extFor, probeImageSize, probeWavInfo, sanitizeSegment, portablePathKey } from './assets.ts';
 import { collectUsedIds, makeId } from './ids.ts';
 import { loadSb3File, saveSb3File } from './sb3.ts';
 
@@ -82,6 +82,8 @@ export interface PackAgainstResult {
 export interface UnpackIntoOptions {
     /** Previous anchors for label stability; defaults to the dir's anchors.json. */
     prevAnchors?: Record<string, AnchorMap>;
+    /** When staging a live re-unpack, allocate paths against this existing layout. */
+    layoutFrom?: string;
 }
 
 export interface UnpackIntoResult {
@@ -130,15 +132,10 @@ function scriptsFileName(format: Format): string {
 }
 
 function targetDirName(name: string, taken: Set<string>): string {
-    let base = sanitizeSegment(name);
-    if (!taken.has(base)) {
-        taken.add(base);
-        return base;
-    }
-    let i = 2;
-    while (taken.has(`${base} ~${i}`)) i++;
-    const out = `${base} ~${i}`;
-    taken.add(out);
+    const base = sanitizeSegment(name);
+    let out = base;
+    for (let i = 2; taken.has(portablePathKey(out)); i++) out = `${base} ~${i}`;
+    taken.add(portablePathKey(out));
     return out;
 }
 
@@ -193,11 +190,11 @@ function splitTargetForUnpack(
     const claimFile = (kind: 'costumes' | 'sounds', cname: string, dataFormat: string): string => {
         let file = assetFileName(kind, cname, dataFormat);
         let i = 2;
-        while (assetNames.has(file)) {
+        while (assetNames.has(portablePathKey(file))) {
             file = `${kind}/${sanitizeSegment(cname)} ~${i}.${dataFormat}`;
             i++;
         }
-        assetNames.add(file);
+        assetNames.add(portablePathKey(file));
         return file;
     };
     targetJson.costumes = [];
@@ -566,7 +563,7 @@ export async function unpackProject(
         if (!KNOWN_TOP_LEVEL.has(k)) meta.extraTopLevel[k] = v;
     }
     await writeFile(join(outDir, 'agentwarp.json'), JSON.stringify(meta, null, 2) + '\n');
-    const taken = new Set<string>();
+    const taken = new Set<string>(['.agentwarp', 'agentwarp.json'].map(portablePathKey));
     const anchors: Record<string, Record<string, string>> = {};
     const stageTarget = (project?.targets ?? []).find((t: any) => t?.isStage === true);
     const stageJson = stageTarget ? splitTargetForUnpack(stageTarget).targetJson : undefined;
@@ -626,7 +623,10 @@ export async function unpackInto(
         }
     }
     const existing = await scanTargetDirs(outDir);
-    const taken = new Set<string>([...existing.values(), '.agentwarp', 'agentwarp.json']);
+    const layout = opts.layoutFrom ? await scanTargetDirs(opts.layoutFrom) : existing;
+    // Reserve every existing entry, including the user's non-target files.
+    const taken = new Set<string>((await readdir(opts.layoutFrom ?? outDir)).map(portablePathKey));
+    taken.add(portablePathKey('agentwarp.json'));
     const anchors: Record<string, Record<string, string>> = {};
     const wantedDirs = new Set<string>();
     const meta: AgentwarpJson = {
@@ -644,17 +644,18 @@ export async function unpackInto(
     const stageJson = stageTarget ? splitTargetForUnpack(stageTarget).targetJson : undefined;
     for (const target of project?.targets ?? []) {
         const name = String(target?.name ?? 'target');
-        let dirName = existing.get(name);
+        let dirName = layout.get(name);
         if (!dirName) dirName = targetDirName(name, taken);
-        else taken.add(dirName);
+        else taken.add(portablePathKey(dirName));
         wantedDirs.add(dirName);
         const tdir = join(outDir, dirName);
         await mkdir(join(tdir, 'costumes'), { recursive: true });
         await mkdir(join(tdir, 'sounds'), { recursive: true });
         const { targetJson, assets } = splitTargetForUnpack(target);
         const wantedAssetFiles = new Set<string>();
+        const assetKey = process.platform === 'win32' || process.platform === 'darwin' ? portablePathKey : (s: string) => s;
         for (const a of assets) {
-            wantedAssetFiles.add(a.file);
+            wantedAssetFiles.add(assetKey(a.file));
             const buf = files.get(a.md5ext);
             if (!buf) {
                 diagnostics.push({ message: `target "${name}": asset file "${a.md5ext}" missing from zip`, severity: 'error' });
@@ -672,7 +673,7 @@ export async function unpackInto(
                 continue;
             }
             for (const n of names) {
-                if (!wantedAssetFiles.has(`${sub}/${n}`)) {
+                if (!wantedAssetFiles.has(assetKey(`${sub}/${n}`))) {
                     try {
                         await rm(join(tdir, sub, n));
                     } catch {

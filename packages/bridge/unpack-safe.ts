@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import type { Diagnostic, Format } from '../core/ir.ts';
 import { unpackInto } from '../core/project-dir.ts';
 import { sigOfBytes } from './text-hash.ts';
+import { portablePathKey } from '../core/assets.ts';
 
 const TARGET_JSON = 'target.json';
 
@@ -81,7 +82,7 @@ export async function reunpackText(
     try {
         // Core owns all dir/anchor bookkeeping; the staging dir keeps its
         // direct writes off the live tree so the race protocol below holds.
-        const core = await unpackInto(project, files, stage, format, { prevAnchors: opts.prevAnchors });
+        const core = await unpackInto(project, files, stage, format, { prevAnchors: opts.prevAnchors, layoutFrom: dir });
         diagnostics.push(...core.diagnostics.filter((d) => d.severity === 'error'));
         const anchors = core.anchors;
 
@@ -116,6 +117,7 @@ export async function reunpackText(
             // Asset bytes; prune stale files only inside the target's own
             // asset dirs, skipping files the agent is actively writing.
             const wantedAssetFiles = new Set<string>();
+            const assetKey = process.platform === 'win32' || process.platform === 'darwin' ? portablePathKey : (s: string) => s;
             for (const sub of ['costumes', 'sounds']) {
                 let names: string[] = [];
                 try {
@@ -124,7 +126,7 @@ export async function reunpackText(
                     continue;
                 }
                 for (const n of names) {
-                    wantedAssetFiles.add(`${sub}/${n}`);
+                    wantedAssetFiles.add(assetKey(`${sub}/${n}`));
                     await safeWrite(`${e}/${sub}/${n}`, await readFile(join(sdir, sub, n)));
                 }
             }
@@ -137,7 +139,7 @@ export async function reunpackText(
                 }
                 for (const n of names) {
                     const rel = `${sub}/${n}`;
-                    if (!wantedAssetFiles.has(rel)) {
+                    if (!wantedAssetFiles.has(assetKey(rel))) {
                         try {
                             const st = await stat(join(tdir, rel));
                             if (st.mtimeMs >= unpackStart - 1000) continue;

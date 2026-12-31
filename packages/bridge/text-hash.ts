@@ -9,7 +9,7 @@
  */
 import { createHash } from 'node:crypto';
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 
 export interface FileSigs {
     files: string[];
@@ -76,7 +76,7 @@ export async function snapshotSigs(dir: string): Promise<FileSigs> {
     const sigs = new Map<string, string>();
     for (const full of files) {
         try {
-            sigs.set(relative(dir, full), sha1(await readFile(full)));
+            sigs.set(relative(dir, full).split(sep).join('/'), sha1(await readFile(full)));
         } catch {
             /* vanished mid-snapshot */
         }
