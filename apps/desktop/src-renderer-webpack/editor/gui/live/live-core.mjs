@@ -479,7 +479,7 @@ export class LiveEditor {
       })), false);
       this._removeUnusedVariables(variables);
       this._reloadWorkspace();
-      throw new LiveError('not-drawable', `The editor could not draw these blocks, so the edit was taken back: ${problem.message}`);
+      throw new LiveError('not-drawable', `The editor could not draw these blocks, so the edit was taken back: ${problem.message || problem}`);
     }
     return variables;
   }
@@ -508,7 +508,8 @@ export class LiveEditor {
       try {
         Blockly.Xml.domToBlock(this._scriptDom(blocks, op.add.top, {}), workspace);
       } catch (error) {
-        throw new LiveError('not-drawable', `The editor cannot show these blocks, so nothing was applied: ${error.message}`);
+        // scratch-blocks throws plain strings.
+        throw new LiveError('not-drawable', `The editor cannot show these blocks, so nothing was applied: ${error.message || error}`);
       } finally {
         workspace.dispose();
         Blockly.Events.enable();
