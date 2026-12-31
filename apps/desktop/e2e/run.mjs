@@ -863,7 +863,7 @@ try {
     assert.ok(made.ok, made.text);
     const id = await until('the new script', () => page.evaluate(() => {
       const workspace = window.ScratchBlocks.getMainWorkspace();
-      const block = workspace.getTopBlocks().find((b) => b.toString().includes('next to T3'));
+      const block = workspace.getTopBlocks().find((b) => b.getSvgRoot().textContent.replace(/\u00a0/g, ' ').includes('next to T3'));
       if (block) workspace.centerOnBlock(block.id);
       return block && block.id;
     }));
