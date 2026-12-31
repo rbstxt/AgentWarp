@@ -148,31 +148,32 @@ jobs:
           - name: macOS arm64
             os: macos-latest
             package: --mac --arm64
-            repo: repo
             app: dist/mac-arm64/AgentWarp.app/Contents/MacOS/AgentWarp
             resources: dist/mac-arm64/AgentWarp.app/Contents/Resources
           - name: Windows x64
             os: windows-latest
             package: --windows --x64
-            # GitHub's Windows runners write to C: very slowly.
-            repo: D:\repo
             app: dist/win-unpacked/AgentWarp.exe
             resources: dist/win-unpacked/resources
           - name: Linux x64
             os: ubuntu-latest
             package: --appimage --tarball --x64
-            repo: repo
             app: dist/linux-unpacked/agentwarp
             resources: dist/linux-unpacked/resources
     defaults:
       run:
         shell: bash
-        working-directory: ${{ matrix.repo }}/apps/desktop
+        working-directory: apps/desktop
     steps:
+      - name: "Windows: let git read file names it could not write (eval/, left out below)"
+        if: runner.os == 'Windows'
+        working-directory: .
+        run: |
+          git config --global core.protectNTFS false
+          npm config set cache 'D:\npm-cache'
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          path: repo
           # eval/ is not part of the app, and some of its file names are not valid on Windows.
           sparse-checkout-cone-mode: false
           sparse-checkout: |
@@ -181,13 +182,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: editor
-          path: repo/apps/desktop
-      - name: "Windows: move to D:"
-        if: runner.os == 'Windows'
-        working-directory: .
-        run: |
-          mv repo /d/repo
-          npm config set cache 'D:\npm-cache'
+          path: apps/desktop
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -211,10 +206,10 @@ jobs:
         with:
           name: AgentWarp ${{ matrix.name }}
           path: |
-            ${{ matrix.repo }}/apps/desktop/dist/*.dmg
-            ${{ matrix.repo }}/apps/desktop/dist/*.exe
-            ${{ matrix.repo }}/apps/desktop/dist/*.AppImage
-            ${{ matrix.repo }}/apps/desktop/dist/*.tar.gz
+            apps/desktop/dist/*.dmg
+            apps/desktop/dist/*.exe
+            apps/desktop/dist/*.AppImage
+            apps/desktop/dist/*.tar.gz
           if-no-files-found: error
 
   release:
