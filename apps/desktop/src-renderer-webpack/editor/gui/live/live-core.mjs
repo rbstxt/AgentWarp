@@ -82,10 +82,13 @@ const MAX_PLAY = 20000;
 const MAX_SAMPLES = 300;
 const MAX_SCREENSHOTS = 8;
 
+/** Lists that WebAssembly works on would be moved out of its memory by reading .value. */
+const valueOf = (variable) => (variable.peek ? variable.peek() : variable.value);
+
 export class LiveEditor {
   /**
    * @param {object} options
-   * @param {VM} options.vm scratch-vm (with ttw attached as vm.ttw, if used)
+   * @param {VM} options.vm scratch-vm
    * @param {object} options.sb3 scratch-vm/src/serialization/sb3
    * @param {() => object|null} [options.getBlockly] ScratchBlocks, or null while there is none
    * @param {() => object|null} [options.getWorkspace] The main workspace, or null
@@ -226,20 +229,10 @@ export class LiveEditor {
   }
 
   _timer () {
-    const {vm} = this;
-    const session = vm.ttw && vm.ttw.session;
-    try {
-      // ttw keeps its own timer while it runs the project (8: "timer" in its attribute table).
-      if (session) return Number(session.core.text(session.rt.attr_text(0, 8)));
-    } catch (e) {
-      // fall through to the VM's clock
-    }
-    return vm.runtime.ioDevices.clock.projectTimer();
+    return this.vm.runtime.ioDevices.clock.projectTimer();
   }
 
   _running () {
-    const session = this.vm.ttw && this.vm.ttw.session;
-    if (session) return session.rt.thread_count() > 0;
     return this.vm.runtime.threads.some((t) => !t.updateMonitor);
   }
 
@@ -269,7 +262,7 @@ export class LiveEditor {
       title: this.getTitle(),
       running: this._running(),
       paused: this._paused(),
-      engine: vm.ttw && vm.ttw.session ? 'ttw' : 'scratch-vm',
+      engine: runtime.compilerOptions.enabled && runtime.compilerOptions.wasm ? 'webassembly' : 'scratch-vm',
       timer: this._timer(),
       framerate: runtime.frameLoop && runtime.frameLoop.framerate,
       stage: {width: runtime.stageWidth || 480, height: runtime.stageHeight || 360},
@@ -999,7 +992,12 @@ export class LiveEditor {
     const [target, key] = this._splitName(String(name));
     const isValue = target && has(SPRITE_VALUES, key);
     const found = this._findVariable(String(name));
-    if (found) return () => (Array.isArray(found.variable.value) ? found.variable.value.slice(0, 100) : found.variable.value);
+    if (found) {
+      return () => {
+        const value = valueOf(found.variable);
+        return Array.isArray(value) ? value.slice(0, 100) : value;
+      };
+    }
     if (isValue) return () => SPRITE_VALUES[key](target);
     throw new LiveError('no-value', `Nothing is called ${JSON.stringify(name)}. Use a variable or list name, "Sprite.variable", "Sprite.x" (${Object.keys(SPRITE_VALUES).join(', ')}), "timer" or "clones".`);
   }
@@ -1016,7 +1014,7 @@ export class LiveEditor {
         for (const v of Object.values(target.variables)) {
           if (v.type === 'broadcast_msg') continue;
           const name = target.isStage ? v.name : `${target.getName()}.${v.name}`;
-          const {value} = v;
+          const value = valueOf(v);
           values[name] = Array.isArray(value) ? {length: value.length, first: value.slice(0, 10)} : value;
         }
       }
@@ -1031,10 +1029,7 @@ export class LiveEditor {
       mouse: {x: runtime.ioDevices.mouse.getScratchX(), y: runtime.ioDevices.mouse.getScratchY(), down: runtime.ioDevices.mouse.getIsDown()},
       keysDown: [...runtime.ioDevices.keyboard._keysPressed],
       values,
-      problems: [
-        ...this.problems,
-        ...(vm.ttw && vm.ttw.blocked && vm.ttw.blockMessage ? [{note: vm.ttw.blockMessage}] : [])
-      ]
+      problems: [...this.problems]
     };
   }
 
@@ -1154,8 +1149,7 @@ export class LiveEditor {
     try {
       if (start) {
         this.control({action: 'start'});
-        // ttw may have to compile the project first.
-        await pass(8000, () => !(vm.ttw && vm.ttw.pending) && this._running());
+        await pass(8000, () => this._running());
         begin = Date.now();
         frames = 0;
         record('green flag');

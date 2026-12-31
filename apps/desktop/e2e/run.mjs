@@ -492,7 +492,13 @@ try {
     const picture = result.content.find((c) => c.type === 'image');
     fs.writeFileSync(path.join(output, 'play.png'), Buffer.from(picture.data, 'base64'));
     const {engine} = await state();
-    assert.equal(engine, 'ttw');
+    assert.equal(engine, 'webassembly');
+    // Not only the setting: the scripts that ran are WebAssembly, and this renderer draws them.
+    const parts = await page.evaluate(() => {
+      const {runtime, renderer, ttw} = window.vm;
+      return {scripts: !!runtime.wasmStore, batches: !!renderer.spriteBatcher, touching: !!renderer._touchingQueries, ttw: !!ttw, sameCanvas: renderer.canvas.isConnected};
+    });
+    assert.deepEqual(parts, {scripts: true, batches: true, touching: true, ttw: false, sameCanvas: true});
     return `${seen.length} samples, x ${seen[0]['Button.x']} -> ${last['Button.x']}, ${engine}`;
   });
 

@@ -47,6 +47,10 @@
     "webpack-cli": "^7.3.3",
     "playwright-core": "^1.55.0"
   },
+  "overrides": {
+    "scratch-render": "github:TurboWarp/scratch-render#4d6a435778b4ee627d88dd5b64acfbc810e6c1b7",
+    "scratch-vm": "github:TurboWarp/scratch-vm#9fde7fe6c8f9e0e387dd0507658bd61139e501ee"
+  },
   "homepage": "https://github.com/rbstxt/AgentWarp",
   "repository": {
     "type": "git",
