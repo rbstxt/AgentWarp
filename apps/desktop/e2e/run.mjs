@@ -745,7 +745,15 @@ try {
     await until('the edit behind T3', async () => (await canvasText()).includes('behind T3'));
     assert.ok((await mcp.tool('undo_edit')).ok);
 
-    // It moves with the window.
+    assert.equal(await canvasPlace(), place, 'the workspace did not scroll behind T3');
+    const tabs = page.locator('ul[class*="gui_tab-list"] > li');
+    await tabs.nth(0).click();
+    await until('the code, though its tab was chosen all along', async () => near(await viewBounds(), normal));
+    assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
+    await page.click('[data-agentwarp-main-tab]');
+    await until('T3 over the code area', async () => near(await viewBounds(), area));
+
+    // It moves with the window. (Resizing the window may scroll the workspace, with or without T3.)
     const window = await page.evaluate(() => [innerWidth, innerHeight]);
     await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
     await until('the smaller view', async () => Math.abs((await viewBounds()).width - (area.width - (window[0] - 1300))) <= 1);
@@ -753,7 +761,7 @@ try {
     await until('the old size', async () => near(await viewBounds(), area));
 
     // The costumes tab, the code tab and the tab under the stage each take it away again.
-    const tabs = page.locator('ul[class*="gui_tab-list"] > li');
+    const resized = await canvasPlace();
     await tabs.nth(1).click();
     await until('T3 back under the stage', async () => near(await viewBounds(), normal));
     await page.click('[data-agentwarp-main-tab]');
@@ -762,16 +770,13 @@ try {
     await until('T3 back under the stage', async () => near(await viewBounds(), normal));
     await page.click('[data-agentwarp-main-tab]');
     await until('T3 over the code area', async () => near(await viewBounds(), area));
-    await tabs.nth(0).click();
-    await until('the code, though its tab was chosen all along', async () => near(await viewBounds(), normal));
-    await page.click('[data-agentwarp-main-tab]');
-    await until('T3 over the code area', async () => near(await viewBounds(), area));
+    const switched = await canvasPlace();
     await tab('t3');
     await until('T3 under the stage', async () => near(await viewBounds(), normal));
     assert.equal(await page.locator('[data-agentwarp-area]').count(), 0);
     assert.deepEqual(await sizes(), before);
-    assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
-    return `${area.width}x${area.height} at ${area.x},${area.y}`;
+    assert.equal(await canvasPlace(), switched, 'the workspace did not scroll');
+    return `${area.width}x${area.height} at ${area.x},${area.y}; workspace ${place}, window resized ${resized}, costumes and back ${switched}`;
   });
 
   await step('extensions: from the gallery at once, an agent\'s own only with the user\'s permission; and new versions of it', async () => {
