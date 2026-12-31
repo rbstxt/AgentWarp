@@ -675,3 +675,20 @@ test('extensions: add your own, use its blocks, load a new version, ask the user
         await rm(folder, { recursive: true });
     }
 });
+
+test('a number that became text when the script was drawn again is not an edit', async () => {
+    const p = await withScript();
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  moveSteps(7);\n});' }] });
+    const mine = (await p.scripts('Sprite1')).find((s) => s.code.includes('7'))!;
+    const numbers = Object.values<any>(p.target('Sprite1').blocks._blocks).filter((b) => b.fields.NUM && String(b.fields.NUM.value) === '7');
+    assert.equal(numbers.length, 1);
+    for (const value of [7, '7']) {
+        numbers[0].fields.NUM.value = value;
+        p.target('Sprite1').blocks.resetCache();
+        assert.equal((await p.scripts('Sprite1')).find((s) => s.id === mine.id)!.rev, mine.rev);
+    }
+    numbers[0].fields.NUM.value = '8';
+    await assert.rejects(p.use('undo_edit', {}), { code: 'conflict' });
+    numbers[0].fields.NUM.value = 7;
+    await p.use('undo_edit', {});
+});

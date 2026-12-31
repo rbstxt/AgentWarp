@@ -570,9 +570,11 @@ try {
       const result = await mcp.tool('monitors', {changes});
       assert.ok(result.ok, result.text);
       await sleep(300);
-      return onStage();
+      seen.push(await onStage());
+      return seen.at(-1);
     };
     const before = await onStage();
+    const seen = [before];
     const first = await change({name: 'clicks', mode: 'slider', sliderMax: 20, x: 12, y: 14}, {name: 'things', x: 300, y: 40, width: 130, height: 160}, {name: 'Button.x', mode: 'large'});
     const [slider, list] = ['data_variable', 'data_listcontents'].map((opcode) => first.find((m) => m.opcode === opcode));
     assert.deepEqual([slider.x, slider.y, slider.slider], [12, 14, true], JSON.stringify(first));
@@ -589,9 +591,14 @@ try {
     // Hidden and shown again somewhere else.
     await change({name: 'clicks', visible: false});
     assert.deepEqual((await change({name: 'clicks', visible: true, x: 50, y: 60})).filter((m) => m.opcode === 'data_variable').map((m) => [m.x, m.y]), [[50, 60]]);
-    for (let i = 0; i < 5; i++) assert.ok((await mcp.tool('undo_edit')).ok);
-    await sleep(300);
-    assert.deepEqual(await onStage(), before);
+    const sorted = (list) => list.map((m) => JSON.stringify(m)).sort();
+    while (seen.length > 1) {
+      seen.pop();
+      const undone = await mcp.tool('undo_edit');
+      assert.ok(undone.ok, undone.text);
+      await sleep(300);
+      assert.deepEqual(sorted(await onStage()), sorted(seen.at(-1)), `${seen.length - 1} changes left`);
+    }
   });
 
   await step('agents change the settings TurboWarp has, and take them back', async () => {

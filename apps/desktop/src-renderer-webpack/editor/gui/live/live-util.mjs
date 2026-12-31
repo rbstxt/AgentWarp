@@ -62,11 +62,26 @@ export const cutScript = (blocks, comments, top) => {
   return script;
 };
 
+/**
+ * A block with the numbers in its slots and fields as text. The editor turns 3 into "3" when it draws
+ * a script again, which is not an edit.
+ */
+const sameValues = (block) => {
+  const slot = (value) => (Array.isArray(value) ? [value[0], ...value.slice(1).map((v) => (typeof v === 'number' ? String(v) : v))] : value);
+  if (Array.isArray(block)) return slot(block);
+  const each = (values, change) => Object.fromEntries(Object.keys(values || {}).map((key) => [key, change(values[key])]));
+  return {
+    ...block,
+    inputs: each(block.inputs, (input) => (Array.isArray(input) ? input.map(slot) : input)),
+    fields: each(block.fields, (field) => (Array.isArray(field) ? field.map((v) => (typeof v === 'number' ? String(v) : v)) : field))
+  };
+};
+
 /** Revision of a script. Where it sits on the workspace is not part of it. */
 export const scriptRev = (script) => {
   const blocks = {};
   for (const id of Object.keys(script.blocks)) {
-    const block = script.blocks[id];
+    const block = sameValues(script.blocks[id]);
     if (id !== script.top) {
       blocks[id] = block;
     } else if (Array.isArray(block)) {

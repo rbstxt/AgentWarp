@@ -141,6 +141,10 @@ export const settingsMethods = {
       blocks.resetCache();
     }
     const record = state.get(id);
+    if (record && !record.visible && set.visible && set.x === undefined && typeof record.x === 'number') {
+      // Left alone, the GUI puts it back where it last saw it, which can be an older place.
+      set = {...set, x: record.x, y: record.y};
+    }
     if (record && record.visible && set.visible !== false && ['width', 'height'].some((key) => set[key] !== undefined && set[key] !== record[key])) {
       // A list only takes its size when it appears.
       runtime.requestUpdateMonitor({id, visible: false});
@@ -155,7 +159,10 @@ export const settingsMethods = {
         mode: opcode === 'data_listcontents' ? 'list' : 'default', ...set
       });
     }
-    if (!state.get(id).visible) return;
+    if (!state.get(id).visible) {
+      await this.monitorView.settle(id, false);
+      return;
+    }
     await this.monitorView.settle(id, true);
     if (typeof set.x === 'number') {
       // A monitor that was on the stage before comes back where it was.
