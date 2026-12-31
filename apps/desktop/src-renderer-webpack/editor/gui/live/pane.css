@@ -90,8 +90,54 @@
 }
 
 :global(.aw-pane.aw-t3) .host,
-.cover .host {
+.cover .host,
+.area .host {
   display: flex;
+}
+
+/* T3 in place of the code area. The buttons and labels of the editor (up to 49) stay behind it, its
+   cards (480) and menus above. */
+.area {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 60;
+  display: flex;
+  background: var(--ui-primary);
+}
+
+.area .host {
+  flex: 1 1 auto;
+  border-radius: 0 8px 8px 0;
+}
+
+[data-agentwarp-main-tab] {
+  white-space: nowrap;
+}
+
+[data-agentwarp-main-tab] svg {
+  flex: 0 0 auto;
+  width: 1.375rem;
+  height: 1.375rem;
+  margin-inline-end: 0.125rem;
+}
+
+/* The tab the editor is on underneath looks like the ones that are not chosen (gui.css). */
+:global(ul.aw-main > li[class*="gui_is-selected"]:not([data-agentwarp-main-tab])) {
+  height: 80%;
+  z-index: 0;
+  background-color: var(--ui-tertiary);
+  color: var(--ui-text-primary-transparent);
+}
+
+:global(ul.aw-main > li[class*="gui_is-selected"]:not([data-agentwarp-main-tab]) img) {
+  filter: grayscale(100%);
+}
+
+/* It searches the code, which is not to be seen. */
+:global(ul.aw-main .sa-find-bar) {
+  visibility: hidden;
 }
 
 /* Large T3: everything below the menu bar (3rem). Menus (491) and dialogs (510) stay above it. */

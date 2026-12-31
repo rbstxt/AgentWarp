@@ -74,6 +74,14 @@ const start = (store) => {
     getTitle: () => getGUI().projectTitle,
     onJournal: (count) => pane.setEdits(count)
   });
+  // Something in the editor went to another tab, for example to show a block or an asset.
+  let {activeTabIndex} = getGUI().editorTab;
+  store.subscribe(() => {
+    const now = getGUI().editorTab.activeTabIndex;
+    if (now === activeTabIndex) return;
+    activeTabIndex = now;
+    pane.showEditor();
+  });
   AgentWarpDesktop.onCall((method, params) => live.call(method, params).then(
     (result) => ({result}),
     (error) => ({error: {code: error.code || 'internal', message: String(error.message || error), data: error.data}})

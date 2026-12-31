@@ -701,6 +701,79 @@ try {
     return `${Math.round(normal.width)}x${Math.round(normal.height)} -> ${Math.round(large.width)}x${Math.round(large.height)}`;
   });
 
+  await step('the T3 Code tab next to Sounds puts T3 in place of the code area, next to the stage and the sprites', async () => {
+    const viewBounds = () => app.evaluate(({BrowserWindow}) => {
+      const window = BrowserWindow.getAllWindows()[0];
+      return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents)?.getBounds();
+    });
+    const near = (a, b) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(a[key] - b[key]) <= 1);
+    const sizes = async () => [await box('.injectionDiv'), await box('[class*="stage-wrapper_stage-canvas-wrapper"]')];
+    const [before, normal, place] = [await sizes(), await box('[data-agentwarp-host]'), await canvasPlace()];
+    const code = before[0];
+    const looks = () => page.evaluate(() => [...document.querySelectorAll('ul[class*="gui_tab-list"] > li')].map((e) => {
+      const {color, backgroundColor, fontSize, borderRadius} = getComputedStyle(e);
+      return {text: e.textContent, height: Math.round(e.getBoundingClientRect().height), color, backgroundColor, fontSize, borderRadius};
+    }));
+    const [codeTab, , sounds, t3Tab] = await looks();
+    assert.equal(t3Tab.text, 'T3 Code');
+    assert.deepEqual({...t3Tab, text: ''}, {...sounds, text: ''}, 'it looks like the other tabs');
+
+    await page.click('[data-agentwarp-main-tab]');
+    await until('T3 over the code area', async () => near(await viewBounds(), await box('[data-agentwarp-host]')) && (await viewBounds()).x < 20);
+    const area = await viewBounds();
+    assert.ok(Math.abs(area.y - code.y) <= 2 && Math.abs(area.width - code.width) <= 4 && Math.abs(area.height - code.height) <= 4, JSON.stringify({area, code}));
+    assert.equal(await t3Visible(), true);
+    assert.deepEqual(await sizes(), before, 'stage and code area keep their size');
+    await page.waitForSelector('[class*="sprite-selector_sprite-selector"]', {state: 'visible'});
+    await page.mouse.move(700, 10);
+    await sleep(2000);
+    const now = await looks();
+    assert.deepEqual({...now[3], text: ''}, {...codeTab, text: ''}, 'chosen, it looks like the chosen code tab');
+    assert.deepEqual({...now[0], text: ''}, {...sounds, text: ''}, 'the code tab is not chosen any more');
+    screenshot('14-t3-code-tab');
+    assert.equal(await inT3('window.agentwarpStillHere'), 1, 'the page was not reloaded');
+    assert.match(await inT3('document.body.innerText + [...document.querySelectorAll("textarea")].map((e) => e.value)'), /ジャンプを高くして/);
+
+    // Agents go on editing behind it, and the keyboard does not.
+    const blocks = () => page.evaluate(() => window.ScratchBlocks.getMainWorkspace().getAllBlocks().length);
+    const count = await blocks();
+    await page.evaluate(() => window.ScratchBlocks.getMainWorkspace().getTopBlocks(true)[0].select());
+    await page.keyboard.press('Delete');
+    assert.equal(await blocks(), count);
+    const made = await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenKeyPressed("j", () => {\n  say("behind T3");\n});'}]});
+    assert.ok(made.ok, made.text);
+    await until('the edit behind T3', async () => (await canvasText()).includes('behind T3'));
+    assert.ok((await mcp.tool('undo_edit')).ok);
+
+    // It moves with the window.
+    const window = await page.evaluate(() => [innerWidth, innerHeight]);
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
+    await until('the smaller view', async () => Math.abs((await viewBounds()).width - (area.width - (window[0] - 1300))) <= 1);
+    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), window);
+    await until('the old size', async () => near(await viewBounds(), area));
+
+    // The costumes tab, the code tab and the tab under the stage each take it away again.
+    const tabs = page.locator('ul[class*="gui_tab-list"] > li');
+    await tabs.nth(1).click();
+    await until('T3 back under the stage', async () => near(await viewBounds(), normal));
+    await page.click('[data-agentwarp-main-tab]');
+    await until('T3 over the costumes', async () => near(await viewBounds(), area));
+    await tabs.nth(0).click();
+    await until('T3 back under the stage', async () => near(await viewBounds(), normal));
+    await page.click('[data-agentwarp-main-tab]');
+    await until('T3 over the code area', async () => near(await viewBounds(), area));
+    await tabs.nth(0).click();
+    await until('the code, though its tab was chosen all along', async () => near(await viewBounds(), normal));
+    await page.click('[data-agentwarp-main-tab]');
+    await until('T3 over the code area', async () => near(await viewBounds(), area));
+    await tab('t3');
+    await until('T3 under the stage', async () => near(await viewBounds(), normal));
+    assert.equal(await page.locator('[data-agentwarp-area]').count(), 0);
+    assert.deepEqual(await sizes(), before);
+    assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
+    return `${area.width}x${area.height} at ${area.x},${area.y}`;
+  });
+
   await step('extensions: from the gallery at once, an agent\'s own only with the user\'s permission; and new versions of it', async () => {
     const vague = await mcp.tool('add_extension', {extension: 'Numerical Encoding'});
     assert.match(vague.text, /Did you mean .*Numerical Encoding V2/);
