@@ -19,7 +19,7 @@ async function handle(method: string, params: any): Promise<unknown> {
             return {
                 protocolVersion: VERSIONS.includes(params?.protocolVersion) ? params.protocolVersion : VERSIONS[0],
                 capabilities: { tools: {} },
-                serverInfo: { name: 'agentwarp', version: '0.3.0' },
+                serverInfo: { name: 'agentwarp', version: '0.4.0' },
                 instructions: INSTRUCTIONS,
             };
         case 'ping':

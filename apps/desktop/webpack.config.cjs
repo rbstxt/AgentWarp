@@ -1,5 +1,5 @@
 const path = require('path');
-const {DefinePlugin} = require('webpack');
+const {DefinePlugin, NormalModuleReplacementPlugin} = require('webpack');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 
 const base = {
@@ -44,8 +44,7 @@ const base = {
                 type: 'javascript/auto'
             },
             {
-                // wasm: ttw, the compiler that runs projects
-                test: /\.(svg|png|wav|gif|jpg|mp3|woff2|hex|wasm)$/,
+                test: /\.(svg|png|wav|gif|jpg|mp3|woff2|hex)$/,
                 type: 'asset/resource',
                 generator: {
                     filename: 'static/assets/[contenthash][ext]'
@@ -97,6 +96,9 @@ module.exports = [
         },
         entry: './src-renderer-webpack/editor/gui/index.jsx',
         plugins: [
+            // This scratch-gui runs projects with ttw, which has its own renderer. AgentWarp uses scratch-vm and
+            // scratch-render for everything (see "overrides" in package.json).
+            new NormalModuleReplacementPlugin(/^\.\/ttw\/bridge$/, path.resolve(__dirname, 'src-renderer-webpack/editor/gui/engine.js')),
             new DefinePlugin({
                 'process.env.DEBUG': Boolean(process.env.DEBUG),
                 'process.env.ROOT': '""',

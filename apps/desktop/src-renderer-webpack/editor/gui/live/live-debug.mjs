@@ -96,11 +96,10 @@ export const debugMethods = {
       while (!this._hasDebugger() && Date.now() < end) await wait(50);
       if (!this._hasDebugger()) throw new LiveError('no-debugger', 'The debugger addon did not start. The user can turn it on under Addons.');
     }
-    const ttw = !!(this.vm.ttw && this.vm.ttw.session);
     if (action === 'step') {
       if (!this.pauser || !this.pauser.singleStep) throw new LiveError('no-debugger', 'The debugger is not available here.');
       if (!this._paused()) throw new LiveError('not-paused', 'Pause the project first (control, or a breakpoint block).');
-      if (ttw || (runtime.threads.length && runtime.threads.every((t) => t.updateMonitor || t.isCompiled))) {
+      if (runtime.threads.length && runtime.threads.every((t) => t.updateMonitor || t.isCompiled)) {
         throw new LiveError('compiled', 'Compiled scripts cannot be stepped through. Set disableCompiler to true with settings, start the project again, pause it, and step then. Set it back when you are done.');
       }
       const steps = Math.max(1, Math.min(Number(count) || 1, 200));
@@ -118,8 +117,7 @@ export const debugMethods = {
       available: this._hasDebugger(),
       logs: action === 'threads' ? [] : this.logs.filter((l) => l.id > since),
       next: this.nextLog - 1,
-      ...(action === 'threads' || action === 'step' ? {threads: ttw ? [] : this._threads()} : {}),
-      ...(ttw && action === 'threads' ? {note: `The fast engine runs ${this.vm.ttw.session.rt.thread_count()} scripts and cannot show them one by one. Set disableCompiler to true with settings and start again to see them.`} : {}),
+      ...(action === 'threads' || action === 'step' ? {threads: this._threads()} : {}),
       ...(stepping ? {at: {sprite: stepping.target.getName(), scriptId: stepping.topBlock, blockId: stepping.peekStack() || null}} : {})
     };
   }
