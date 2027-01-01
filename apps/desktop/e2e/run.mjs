@@ -506,7 +506,14 @@ try {
     await until('the new names in the workspace', async () => /frame 02[^]*tock/.test(await canvasText()));
     assert.doesNotMatch(await canvasText(), /f10|tick/);
     assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
+    // The menus grew with their names, and so did the blocks around them.
+    const fits = await page.evaluate(() => [...document.querySelectorAll('.blocklyWorkspace .blocklyBlockCanvas .blocklyDropdownText')]
+      .filter((t) => /frame.02|tock/.test(t.textContent))
+      .map((t) => [t.getBoundingClientRect().width, t.closest('.blocklyDraggable').querySelector('.blocklyPath').getBoundingClientRect().width]));
+    assert.equal(fits.length, 2, JSON.stringify(fits));
+    for (const [text, block] of fits) assert.ok(text > 0 && text < block, JSON.stringify(fits));
     await seen('frame 02');
+    await sleep(1500);
     screenshot('5-renamed');
 
     const refused = await mcp.tool('edit_assets', {sprite, kind: 'costume', delete: ['frame *']});
