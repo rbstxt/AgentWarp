@@ -20,6 +20,7 @@ import {workspaceMethods} from './live-workspace.mjs';
 import {settingsMethods} from './live-settings.mjs';
 import {extensionMethods} from './live-extensions.mjs';
 import {debugMethods} from './live-debug.mjs';
+import {assetMethods} from './live-assets.mjs';
 
 export {LiveError, hash, reachable, scriptRev};
 
@@ -116,6 +117,8 @@ export class LiveEditor {
     };
     this.journal = [];
     this.nextEntry = 1;
+    this.staged = new Map();
+    this.nextStaged = 1;
     this.question = null;
     this.problems = [];
     const {runtime} = this.vm;
@@ -165,7 +168,8 @@ export class LiveEditor {
       createVariable: () => this.createVariable(params),
       undo: () => this.undo(params),
       addBitmap: () => this.addBitmap(params),
-      addSound: () => this.addSound(params),
+      stageAsset: () => this.stageAsset(params),
+      editAssets: () => this.editAssets(params),
       createSprite: () => this.createSprite(params),
       inspect: () => this.inspect(params),
       play: () => this.play(params),
@@ -338,6 +342,7 @@ export class LiveEditor {
   _agentRevs (targetId) {
     const result = {};
     for (const entry of this.journal) {
+      for (const t of entry.touched || []) if (t.targetId === targetId) Object.assign(result, t.revs);
       if (entry.targetId !== targetId || entry.kind !== 'scripts') continue;
       for (const op of entry.ops) if (op.after) result[op.after.top] = op.after.rev;
     }
@@ -712,13 +717,16 @@ export class LiveEditor {
     this.vm.runtime.emitProjectChanged();
   }
 
-  async writeCostume (params) {
-    const problem = svgProblem(params.svg);
+  _checkSvg (svg) {
+    const problem = svgProblem(svg);
     if (problem) throw new LiveError('bad-svg', `This SVG cannot be used as a costume: ${problem}.`);
-    if (typeof DOMParser !== 'undefined') {
-      const error = new DOMParser().parseFromString(params.svg, 'image/svg+xml').querySelector('parsererror');
-      if (error) throw new LiveError('bad-svg', `This SVG does not parse: ${error.textContent.slice(0, 300)}`);
-    }
+    if (typeof DOMParser === 'undefined') return;
+    const error = new DOMParser().parseFromString(svg, 'image/svg+xml').querySelector('parsererror');
+    if (error) throw new LiveError('bad-svg', `This SVG does not parse: ${error.textContent.slice(0, 300)}`);
+  }
+
+  async writeCostume (params) {
+    this._checkSvg(params.svg);
     await this._untilIdle();
     const target = this._target(params);
     const center = typeof params.centerX === 'number' && typeof params.centerY === 'number' ? [params.centerX, params.centerY] : undefined;
@@ -800,26 +808,15 @@ export class LiveEditor {
     return {session: this.session, edit, costume: costume.name, rev: costume.assetId, shownAs: costume.size && costume.size.map((n) => n / costume.bitmapResolution)};
   }
 
-  async addSound (params) {
-    await this._untilIdle();
-    const target = this._target(params);
-    if (target.getSounds().some((s) => s.name === params.sound)) {
-      throw new LiveError('exists', `${target.getName()} already has a sound called ${JSON.stringify(params.sound)}.`);
-    }
+  async _checkSound (base64) {
     const {audioEngine} = this.vm.runtime;
-    if (audioEngine) {
-      // The VM would quietly put a default sound in place of one that does not decode.
-      try {
-        await audioEngine.audioContext.decodeAudioData(base64ToBytes(params.base64).buffer);
-      } catch (e) {
-        throw new LiveError('bad-sound', 'This sound file could not be decoded. Use a WAV or MP3 file.');
-      }
+    if (!audioEngine) return;
+    // The VM would quietly put a default sound in place of one that does not decode.
+    try {
+      await audioEngine.audioContext.decodeAudioData(base64ToBytes(base64).buffer);
+    } catch (e) {
+      throw new LiveError('bad-sound', 'This sound file could not be decoded. Use a WAV or MP3 file.');
     }
-    const asset = this._storeAsset('Sound', params.format, params.base64);
-    const sound = {name: params.sound, asset, assetId: asset.assetId, dataFormat: params.format, format: '', md5: `${asset.assetId}.${params.format}`};
-    await this.vm.addSound(sound, target.id);
-    const edit = this._journalAsset({kind: 'sound', label: `Added sound ${sound.name}`, sound, targetId: target.id, afterRev: sound.assetId});
-    return {session: this.session, edit, sound: sound.name, seconds: sound.rate ? Math.round((sound.sampleCount / sound.rate) * 1000) / 1000 : null};
   }
 
   async createSprite (params) {
@@ -892,11 +889,8 @@ export class LiveEditor {
         target.deleteCostume(index);
       }
       this._costumesChanged();
-    } else if (entry.kind === 'sound') {
-      const index = target.getSounds().indexOf(entry.sound);
-      if (index === -1 || entry.sound.assetId !== entry.afterRev) refuse();
-      target.deleteSound(index);
-      this._costumesChanged();
+    } else if (entry.kind === 'assets') {
+      await this._undoAssets(entry, target, refuse);
     } else if (entry.kind === 'sprite') {
       if (this._spriteRev(target) !== entry.afterRev) refuse();
       this.vm.deleteSprite(target.id);
@@ -1229,4 +1223,4 @@ export class LiveEditor {
   }
 }
 
-Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods);
+Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods, assetMethods);

@@ -335,10 +335,10 @@ test('sounds, sprites and files: add, refuse, undo', async () => {
         await writeFile(join(dir, 'star.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"/>');
         const sounds = () => p.target('Sprite1').getSounds().map((s: any) => s.name);
         const had = sounds();
-        await p.use('add_sound', { sprite: 'Sprite1', file: join(dir, 'jump.wav') });
+        await p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', add: [{ file: join(dir, 'jump.wav') }] });
         assert.deepEqual(sounds(), [...had, 'jump']);
-        await assert.rejects(p.use('add_sound', { sprite: 'Sprite1', file: join(dir, 'jump.wav') }), { code: 'exists' });
-        await assert.rejects(p.use('add_sound', { file: join(dir, 'notes.txt') }), { code: 'bad-file' });
+        await assert.rejects(p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', add: [{ file: join(dir, 'jump.wav') }] }), { code: 'exists' });
+        await assert.rejects(p.use('edit_assets', { kind: 'sound', add: [{ file: join(dir, 'notes.txt') }] }), { code: 'bad-file' });
         await assert.rejects(p.use('write_costume', { file: join(dir, 'notes.txt') }), { code: 'bad-file' });
         await assert.rejects(p.use('write_costume', { file: 'star.svg' }), { code: 'bad-file' });
         await p.use('undo_edit');
@@ -359,6 +359,135 @@ test('sounds, sprites and files: add, refuse, undo', async () => {
     } finally {
         await rm(dir, { recursive: true });
     }
+});
+
+/** A sprite with costumes walk1, walk2, walk10, old and two sounds, and scripts that use some of them. */
+async function withAssets() {
+    const p = await open(TEMPLATE);
+    const dir = await mkdtemp(join(tmpdir(), 'aw-assets-'));
+    const svg = (n: number) => `<svg xmlns="http://www.w3.org/2000/svg" width="${n}" height="${n}"/>`;
+    for (const n of [1, 2, 10]) await writeFile(join(dir, `walk${n}.svg`), svg(n));
+    await writeFile(join(dir, 'readme.txt'), 'not an image');
+    await writeFile(join(dir, '.hidden.svg'), svg(3));
+    for (const [i, name] of ['kick', 'snare'].entries()) {
+        const wav = Buffer.alloc(44 + 200, i);
+        wav.write('RIFF', 0); wav.write('WAVEfmt ', 8); wav.write('data', 36);
+        await writeFile(join(dir, `${name}.wav`), wav);
+    }
+    await p.use('edit_assets', { kind: 'costume', sprite: 'Sprite1', delete: ['*'], used: 'delete', add: [{ file: dir }] });
+    await p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', delete: p.target('Sprite1').getSounds().length ? ['*'] : undefined, used: 'delete', add: [{ file: dir }] });
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  switchCostumeTo("walk2");\n  startSound("kick");\n  say("walk2");\n});' }] });
+    (p.live as any)._setJournal([]);
+    const names = (kind: 'costume' | 'sound' = 'costume', sprite = 'Sprite1') => (kind === 'sound' ? p.target(sprite).getSounds() : p.target(sprite).getCostumes()).map((c: any) => c.name);
+    const code = async () => (await p.scripts('Sprite1'))[0].code;
+    return { ...p, dir, svg, names, code, [Symbol.asyncDispose]: () => rm(dir, { recursive: true }) };
+}
+
+test('assets: a folder comes in counting order, without other files', async () => {
+    await using p = await withAssets();
+    assert.deepEqual(p.names(), ['walk1', 'walk2', 'walk10']);
+    assert.deepEqual(p.names('sound'), ['kick', 'snare']);
+});
+
+test('assets: renaming many renames in the blocks, and undo brings all of it back', async () => {
+    await using p = await withAssets();
+    const before = JSON.stringify(sb3.serialize(p.vm.runtime));
+    await p.use('read_scripts', { sprite: 'Sprite1' });
+    p.target('Sprite1').setCostume(1);
+    const out = await p.use('edit_assets', { kind: 'costume', sprite: 'Sprite1', rename: [{ name: 'walk*', to: 'run {nn} (*)' }] });
+    assert.deepEqual(p.names(), ['run 01 (1)', 'run 02 (2)', 'run 03 (10)']);
+    assert.match(await p.code(), /switchCostumeTo\("run 02 \(2\)"\)/);
+    assert.match(await p.code(), /say\("walk2"\)/, 'text is not a name');
+    assert.match(out, /same as an old name and was not changed: Sprite1 script \w+: "walk2"/);
+    assert.match(out, /Scripts with the new names: Sprite1 \(1\)/);
+    assert.equal(p.target('Sprite1').getCurrentCostume().name, 'run 02 (2)');
+    assert.match(await p.use('get_changes', { sprite: 'Sprite1' }), /Nothing changed/);
+    await p.use('undo_edit');
+    p.target('Sprite1').setCostume(0);
+    assert.equal(JSON.stringify(sb3.serialize(p.vm.runtime)), before);
+
+    await p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', rename: [{ name: 'kick', to: 'snare' }, { name: 'snare', to: 'kick' }] });
+    assert.deepEqual(p.names('sound'), ['snare', 'kick']);
+    assert.match(await p.code(), /startSound\("snare"\)/);
+    await p.use('undo_edit');
+    assert.match(await p.code(), /startSound\("kick"\)/);
+});
+
+test('assets: undoing a rename leaves blocks alone that already had that name', async () => {
+    await using p = await withAssets();
+    await p.use('edit_assets', { kind: 'costume', sprite: 'Sprite1', delete: ['walk2'], used: 'delete' });
+    await p.use('edit_assets', { kind: 'costume', sprite: 'Sprite1', rename: [{ name: 'walk10', to: 'walk2' }] });
+    await p.use('undo_edit');
+    assert.deepEqual(p.names(), ['walk1', 'walk10']);
+    assert.match(await p.code(), /switchCostumeTo\("walk2"\)/);
+    await p.use('undo_edit');
+    assert.deepEqual(p.names(), ['walk1', 'walk2', 'walk10'], 'back in its place');
+});
+
+test('assets: what scripts use is not deleted by accident', async () => {
+    await using p = await withAssets();
+    const all = { kind: 'costume', sprite: 'Sprite1', delete: ['*'] };
+    await assert.rejects(p.use('edit_assets', all), (e: any) => e.code === 'in-use' && /"walk2"/.test(e.message));
+    await assert.rejects(p.use('edit_assets', { ...all, used: 'delete' }), { code: 'last-costume' });
+    assert.equal(p.names().length, 3);
+    p.target('Sprite1').setCostume(2);
+    assert.match(await p.use('edit_assets', { ...all, used: 'keep' }), /kept: "walk2", "walk10"/);
+    assert.deepEqual(p.names(), ['walk2', 'walk10']);
+    assert.equal(p.target('Sprite1').getCurrentCostume().name, 'walk10', 'the stage shows the same');
+    await p.use('undo_edit');
+    assert.equal(p.target('Sprite1').getCurrentCostume().name, 'walk10');
+
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  nextCostume();\n});' }] });
+    await assert.rejects(p.use('edit_assets', { ...all, used: 'keep' }), { code: 'unclear' });
+    assert.match(await p.use('edit_assets', { ...all, delete: ['walk1'] }), /as the next one, so check them: Sprite1 script/);
+});
+
+test('assets: a new file under an old name takes its place', async () => {
+    await using p = await withAssets();
+    await writeFile(join(p.dir, 'new.svg'), p.svg(50));
+    p.target('Sprite1').setCostume(1);
+    const old = p.target('Sprite1').getCostumes()[1].assetId;
+    await p.use('edit_assets', { kind: 'costume', sprite: 'Sprite1', delete: ['walk2'], add: [{ file: join(p.dir, 'new.svg'), to: 'walk2' }] });
+    assert.deepEqual(p.names(), ['walk1', 'walk2', 'walk10']);
+    assert.notEqual(p.target('Sprite1').getCostumes()[1].assetId, old);
+    assert.equal(p.target('Sprite1').currentCostume, 1);
+    await p.use('undo_edit');
+    assert.deepEqual(p.names(), ['walk1', 'walk2', 'walk10']);
+    assert.equal(p.target('Sprite1').getCostumes()[1].assetId, old);
+    assert.equal(p.target('Sprite1').currentCostume, 1);
+});
+
+test('assets: one bad file or name, and nothing changes', async () => {
+    await using p = await withAssets();
+    await writeFile(join(p.dir, 'zz.svg'), 'nothing');
+    const before = JSON.stringify(sb3.serialize(p.vm.runtime));
+    const use = (args: any) => p.use('edit_assets', { kind: 'costume', sprite: 'Sprite1', ...args });
+    await assert.rejects(use({ add: [{ file: p.dir, to: 'new *' }] }), (e: any) => e.code === 'bad-file' && /Nothing was changed.*zz\.svg/.test(e.message));
+    await assert.rejects(use({ rename: [{ name: '*', to: 'same' }] }), { code: 'exists' });
+    await assert.rejects(use({ rename: [{ name: 'walk1', to: 'walk2' }] }), { code: 'exists' });
+    await assert.rejects(use({ rename: [{ name: 'nope*', to: 'x' }] }), { code: 'no-asset' });
+    await assert.rejects(use({ rename: [{ name: 'walk1', to: 'x' }], delete: ['walk1'] }), { code: 'bad-name' });
+    await assert.rejects(use({ add: [{ file: 'walk1.svg' }] }), { code: 'bad-file' });
+    await assert.rejects(use({}), { code: 'nothing-to-do' });
+    assert.equal(JSON.stringify(sb3.serialize(p.vm.runtime)), before);
+    assert.equal(p.edits(), 0);
+});
+
+test('assets: copies between sprites, backdrops in every sprite, and the user\'s changes win over undo', async () => {
+    await using p = await withAssets();
+    await p.use('create_sprite', { name: 'Cat', svg: p.svg(7) });
+    await p.use('edit_assets', { kind: 'costume', sprite: 'Cat', add: [{ copy: 'walk*', from: 'Sprite1', to: 'cat *' }] });
+    assert.deepEqual(p.names('costume', 'Cat'), ['Cat', 'cat walk1', 'cat walk2', 'cat walk10']);
+    assert.notEqual(p.target('Cat').getCostumes()[1], p.target('Sprite1').getCostumes()[0]);
+    p.target('Cat').renameCostume(1, 'mine');
+    await assert.rejects(p.use('undo_edit'), { code: 'conflict' });
+    assert.equal(p.names('costume', 'Cat').length, 4);
+
+    const [backdrop] = p.names('costume', 'Stage');
+    await p.use('edit_scripts', { sprite: 'Cat', edits: [{ code: `whenFlagClicked(() => {\n  switchBackdropTo(${JSON.stringify(backdrop)});\n});` }] });
+    await assert.rejects(p.use('edit_assets', { kind: 'costume', sprite: 'Stage', delete: [backdrop], add: [{ copy: backdrop, to: 'b' }] }), { code: 'in-use' });
+    await p.use('edit_assets', { kind: 'costume', sprite: 'Stage', rename: [{ name: backdrop, to: 'night' }] });
+    assert.match((await p.scripts('Cat'))[0].code, /switchBackdropTo\("night"\)/);
 });
 
 // A custom block as people make them: a lone % in a label, two arguments called the same, an

@@ -20,6 +20,8 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
   スクロール位置やタイマーは変わらず、実行中のスクリプトも止まりません（変更は次にそのスクリプトが始まるときから有効）。
 - **エージェントが自分で試せます**：キー操作、クリック、ドラッグ、質問への回答をしながら、変数や位置の変化を記録し、
   ステージの画像も見ます。一時停止して中の値を調べることもできます。音（WAV / MP3）、画像、スプライトの追加もできます。
+- **コスチュームと音をまとめて整理します**：フォルダごとの追加、名前の一括変更、削除ができます。名前を変えると、それを使っているブロックも直ります。
+  使用中のものは、うっかり消しません。まとめて1回で元に戻せます。
 - **作品まわりの操作もできます**：スクリプトの位置、コメント（ブロック付き・独立）、変数やリストのモニター（表示・スタイル・位置）、
   FPS・ターボモード・ユーザー名などの設定、デバッガー（ログ・ブレークポイント・1ブロックずつ実行）、拡張機能の追加と更新。
   公式ギャラリー以外の拡張機能は、TurboWarp の確認画面で許可したときだけ読み込まれます。
@@ -129,6 +131,8 @@ AgentWarp is a desktop app: TurboWarp's editor with [T3 Code](https://github.com
 - **Agents try out their work.** They press keys, click, drag and answer questions while recording variables and
   positions, and look at the stage. They can pause the project to inspect it, and add sounds (WAV, MP3), images and
   sprites.
+- **They tidy up costumes and sounds in bulk.** Add a whole folder, rename many at once or delete them. Blocks that use
+  a renamed one follow, what scripts use is not deleted by accident, and one undo takes all of it back.
 - **They handle the rest of the project too.** Script positions, comments (on blocks or on their own), variable and
   list monitors (visibility, style, position), settings such as FPS, turbo mode and the username, the debugger (logs,
   breakpoints, single steps), and adding or updating extensions. An extension from outside the official gallery loads
