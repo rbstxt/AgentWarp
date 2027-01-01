@@ -238,7 +238,7 @@ export function createTools(call: Call): Tool[] {
     return [
         {
             name: 'get_state',
-            description: 'What is open in the AgentWarp editor right now: project, sprites and their costumes, the sprite and block the user has selected (with its code), whether the project is running, and the timer. Start here. "This block" or "here" in a request usually means the selection.',
+            description: 'What is open in the AgentWarp editor right now: project, sprites and their costumes, the sprite and block the user has selected (with its code), whether the project is running, and the timer; the file it was opened from, and whether there are unsaved changes. Start here. "This block" or "here" in a request usually means the selection.',
             inputSchema: object({}),
             annotations: readOnly,
             async run() {
@@ -858,6 +858,47 @@ export function createTools(call: Call): Tool[] {
             async run({ action }) {
                 await call('control', { action });
                 return text({ start: 'Started.', stop: 'Stopped.', pause: 'Paused.', resume: 'Resumed.' }[action as string]);
+            },
+        },
+        {
+            name: 'versions',
+            description: [
+                'Save the project, and go back to earlier versions of it.',
+                'save writes the open project, with the user\'s own unsaved changes, over its .sb3 file: only when the user asked for that.',
+                'list shows the versions there are. They are made without you: before your first edit, after every save, before a restore. keep adds one with a name, before a big change or when something works.',
+                'restore puts the whole project back to a version, including what the user did since: only when the user wants that. What is there now is kept as a version first, and the file does not change until it is saved. To take back just your own last edits, use undo_edit.',
+            ].join('\n'),
+            inputSchema: object({
+                action: { type: 'string', enum: ['list', 'save', 'keep', 'restore'] },
+                name: string('For keep: a few words in the language of the user'),
+                id: number('For restore: the version from list'),
+            }, ['action']),
+            annotations: { destructiveHint: true },
+            async run({ action, name, id }: { action: string; name?: string; id?: number }) {
+                const unsaved = (s: any) => `${s.file ? `File: ${s.file}` : 'No file yet'}${s.unsaved ? ', with unsaved changes' : ', everything is saved'}`;
+                if (action === 'list') {
+                    const result = await call('versions');
+                    const what: Record<string, string> = { auto: 'automatic', edit: 'before agent edits', saved: 'when it was saved', restore: 'before another version was restored', named: 'kept' };
+                    return text([
+                        unsaved(result),
+                        ...result.versions.map((v: any) => `version ${v.id}: ${new Date(v.created * 1000).toLocaleString('sv')} ${v.name ? JSON.stringify(v.name) : what[v.kind] ?? v.kind}${v.saved && v.kind !== 'saved' ? ', saved to the file' : ''}${v.current ? ' (same as now)' : ''}`),
+                        ...(result.versions.length ? [] : ['No versions yet.']),
+                    ].join('\n'));
+                }
+                if (action === 'save') {
+                    const result = await call('saveFile');
+                    return text(`Saved to ${result.file} (${(result.bytes / 1e6).toFixed(1)} MB).${result.unsaved ? ' The user changed something meanwhile, which is not in the file yet.' : ''}`);
+                }
+                if (action === 'keep') {
+                    if (!name?.trim()) throw new LiveError('bad-name', 'Give the version a name.');
+                    return text(`Kept as version ${(await call('keepVersion', { name: name.trim() })).id}.`);
+                }
+                if (action === 'restore') {
+                    if (typeof id !== 'number') throw new LiveError('no-version', 'Give the id of a version from list.');
+                    const result = await call('restoreVersion', { id });
+                    return text(`The project is back at version ${id}. What was there before is version ${result.kept}. Nothing is saved to the file yet. Read scripts again before you edit them.`);
+                }
+                throw new LiveError('bad-action', 'action must be "list", "save", "keep" or "restore".');
             },
         },
         {

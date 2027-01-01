@@ -16,13 +16,13 @@ const settings = require('./settings');
 const MAX_BODY = 32 * 1024 * 1024;
 const CALL_TIMEOUT = 30000;
 const METHODS = new Set(['state', 'snapshot', 'costume', 'apply', 'writeCostume', 'createVariable', 'undo', 'control', 'stageImage', 'addBitmap', 'stageAsset', 'editAssets', 'createSprite', 'inspect', 'play',
-  'arrange', 'monitors', 'setMonitors', 'settings', 'setSettings', 'extensions', 'loadExtension', 'debug']);
+  'arrange', 'monitors', 'setMonitors', 'settings', 'setSettings', 'extensions', 'loadExtension', 'debug', 'versions', 'keepVersion', 'restoreVersion', 'saveFile']);
 
 const discoveryFile = () => process.env.AGENTWARP_LIVE_FILE || path.join(os.homedir(), '.config', 'agentwarp', 'live.json');
 
 const token = crypto.randomBytes(32).toString('hex');
 /** These need the project to keep drawing, also while its window is behind the agent's. */
-const LIVE_METHODS = new Set(['control', 'stageImage', 'play', 'setMonitors', 'setSettings', 'loadExtension', 'debug']);
+const LIVE_METHODS = new Set(['control', 'stageImage', 'play', 'setMonitors', 'setSettings', 'loadExtension', 'debug', 'keepVersion', 'restoreVersion', 'saveFile']);
 /** Editor windows, most recently focused first. */
 const windows = [];
 const pending = new Map();

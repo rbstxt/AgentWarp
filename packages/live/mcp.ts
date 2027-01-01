@@ -8,7 +8,7 @@ import { connect } from './connection.ts';
 import { createTools, describeError } from './tools.ts';
 
 const VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
-const INSTRUCTIONS = 'These tools work on the Scratch/TurboWarp project the user has open in AgentWarp, live, next to the user. Call get_state first; search_project finds where something is used in all sprites. After changing something, try it out with play (keys, clicks, values over time, screenshots), inspect and debugger. Edits show up in the editor immediately; never ask the user to reopen the project, and do not edit the .sb3 file while it is open.';
+const INSTRUCTIONS = 'These tools work on the Scratch/TurboWarp project the user has open in AgentWarp, live, next to the user. Call get_state first; search_project finds where something is used in all sprites. After changing something, try it out with play (keys, clicks, values over time, screenshots), inspect and debugger. Edits show up in the editor immediately; never ask the user to reopen the project, and do not edit the .sb3 file while it is open. Edits reach that file only when the project is saved (versions).';
 
 const tools = createTools(connect());
 const send = (message: object) => process.stdout.write(`${JSON.stringify({ jsonrpc: '2.0', ...message })}\n`);

@@ -37,6 +37,8 @@ const STRINGS = {
     trash: 'ここで離すとブロックを削除',
     undo: (n) => `↶ AIの編集 (${n})`,
     undoTitle: 'エージェントの最後の編集だけを元に戻します。自分の編集はそのまま残ります。',
+    versions: '履歴',
+    versionsTitle: 'ファイルへの保存と、前の版に戻す',
     menu: 'T3 の接続と設定',
     expand: 'T3 を大きく表示',
     shrink: '元の大きさに戻す'
@@ -50,6 +52,8 @@ const STRINGS = {
     trash: 'Drop here to delete',
     undo: (n) => `↶ AI edits (${n})`,
     undoTitle: "Undo only the agent's last edit. Your own edits stay.",
+    versions: 'History',
+    versionsTitle: 'Save to the file, or go back to an earlier version',
     menu: 'T3 connection and settings',
     expand: 'Make T3 large',
     shrink: 'Back to the normal size'
@@ -64,7 +68,7 @@ const remember = (key, value) => {
   }
 };
 
-export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo}) => {
+export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo, onVersions}) => {
   let tab = 't3';
   /** T3 is in place of the block palette. */
   let left = false;
@@ -104,6 +108,9 @@ export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo}) => {
   const undo = button(onUndo);
   undo.className = styles.action;
   undo.dataset.agentwarpUndo = '';
+  const versions = button(onVersions);
+  versions.className = styles.action;
+  versions.dataset.agentwarpHistory = '';
   const size = button(() => {
     expanded = !expanded;
     if (expanded && !left && !main) select('t3');
@@ -115,7 +122,7 @@ export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo}) => {
   const menu = button(() => AgentWarpDesktop.t3Menu());
   menu.className = styles.action;
   menu.textContent = '⋯';
-  bar.append(tabs.sprites, tabs.t3, spacer, undo, size, menu);
+  bar.append(tabs.sprites, tabs.t3, spacer, undo, versions, size, menu);
 
   const host = document.createElement('div');
   host.className = styles.host;
@@ -296,6 +303,8 @@ export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo}) => {
     undo.hidden = edits === 0;
     undo.textContent = strings.undo(edits);
     undo.title = strings.undoTitle;
+    versions.textContent = strings.versions;
+    versions.title = strings.versionsTitle;
     size.textContent = expanded ? '⤡' : '⤢';
     size.title = expanded ? strings.shrink : strings.expand;
     size.setAttribute('aria-label', size.title);

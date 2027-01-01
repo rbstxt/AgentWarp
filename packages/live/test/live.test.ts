@@ -38,12 +38,12 @@ const storage = {
     load(_type: any, id: string) { return Promise.resolve(this.stored.get(id) ?? null); },
 };
 
-async function open(file: string) {
+async function open(file: string, options: any = {}) {
     const { vm, clock } = createHeadlessVM();
     await loadProjectHeadless(vm, await readFile(`${ROOT}${file}`));
     vm.runtime.storage = storage;
     let edits = 0;
-    const live = new LiveEditor({ vm, sb3, busyTimeout: 300, onJournal: (n: number) => { edits = n; } });
+    const live = new LiveEditor({ vm, sb3, busyTimeout: 300, ...options, onJournal: (n: number) => { edits = n; } });
     const call = (method: string, params?: any) => live.call(method, JSON.parse(JSON.stringify(params ?? {})));
     const tools = new Map(createTools(call as any).map((t) => [t.name, t]));
     const use = async (name: string, args: any = {}) => (await tools.get(name)!.run(args)).map((c: any) => c.text ?? c.mimeType).join('\n');
@@ -488,6 +488,33 @@ test('assets: copies between sprites, backdrops in every sprite, and the user\'s
     await assert.rejects(p.use('edit_assets', { kind: 'costume', sprite: 'Stage', delete: [backdrop], add: [{ copy: backdrop, to: 'b' }] }), { code: 'in-use' });
     await p.use('edit_assets', { kind: 'costume', sprite: 'Stage', rename: [{ name: backdrop, to: 'night' }] });
     assert.match((await p.scripts('Cat'))[0].code, /switchBackdropTo\("night"\)/);
+});
+
+test('versions: one from before an edit, never for reading, and never in the way of an edit', async () => {
+    const did: string[] = [];
+    const versions = {
+        status: () => ({ file: 'a.sb3', unsaved: true }),
+        list: async () => ({ others: 0, versions: [{ id: 3, created: 0, kind: 'named', name: 'works', saved: true, current: true }, { id: 2, created: 0, kind: 'edit', name: '' }] }),
+        keep: async (name: string, by: string) => { did.push(`keep ${name} ${by}`); return 4; },
+        restore: async (id: number, by: string) => { did.push(`restore ${id} ${by}`); return { kept: 5 }; },
+        save: async () => { did.push('save'); return { file: 'a.sb3', unsaved: false, bytes: 2e6 }; },
+        beforeEdit: async () => { did.push('before'); },
+        afterEdit: () => { did.push('after'); },
+    };
+    const p = await open(TEMPLATE, { versions });
+    assert.match(await p.use('get_state'), /"file": "a\.sb3",\s*"unsaved": true/);
+    await p.use('read_scripts', { sprite: 'Sprite1' });
+    assert.deepEqual(did, []);
+    await p.use('create_variable', { name: 'score' });
+    await assert.rejects(p.use('create_variable', { name: 'score' }), { code: 'exists' });
+    assert.deepEqual(did.splice(0), ['before', 'after', 'before', 'after']);
+    assert.match(await p.use('versions', { action: 'list' }), /^File: a\.sb3, with unsaved changes\nversion 3: .*"works", saved to the file \(same as now\)\nversion 2: .*before agent edits$/);
+    assert.match(await p.use('versions', { action: 'save' }), /Saved to a\.sb3 \(2\.0 MB\)\.$/);
+    await assert.rejects(p.use('versions', { action: 'keep' }), { code: 'bad-name' });
+    await assert.rejects(p.use('versions', { action: 'restore' }), { code: 'no-version' });
+    await p.use('versions', { action: 'keep', name: ' half ' });
+    assert.match(await p.use('versions', { action: 'restore', id: 2 }), /back at version 2[^]*version 5/);
+    assert.deepEqual(did, ['save', 'keep half agent', 'restore 2 agent']);
 });
 
 // A custom block as people make them: a lone % in a label, two arguments called the same, an

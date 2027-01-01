@@ -1,0 +1,147 @@
+/* AgentWarp: versions of the project, and saving it. */
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(720px, calc(100vh - 32px));
+  padding: 20px;
+  border: 0;
+  border-radius: 12px;
+  box-sizing: border-box;
+  background: var(--ui-modal-background, white);
+  color: var(--ui-modal-foreground, var(--text-primary));
+  font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+  font-size: 14px;
+}
+
+.dialog::backdrop {
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.head,
+.row,
+.foot,
+.list li {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.head h2 {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-size: 18px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.grow {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.dialog button,
+.dialog input {
+  height: 34px;
+  padding: 0 14px;
+  border: 1px solid var(--ui-black-transparent);
+  border-radius: 8px;
+  box-sizing: border-box;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+}
+
+.dialog button {
+  flex: 0 0 auto;
+  font-weight: bold;
+  cursor: pointer;
+}
+
+.dialog button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.dialog button:focus-visible,
+.dialog input:focus-visible {
+  outline: 2px solid var(--looks-secondary);
+  outline-offset: 1px;
+}
+
+.dialog .primary {
+  border-color: transparent;
+  background: var(--looks-secondary);
+  color: white;
+}
+
+.dialog .close,
+.dialog .link {
+  border: 0;
+  font-weight: normal;
+}
+
+.dialog .link {
+  padding: 0;
+  text-decoration: underline;
+}
+
+.problem {
+  margin: 0;
+  color: #d33;
+}
+
+.problem:empty {
+  display: none;
+}
+
+.list {
+  flex: 1 1 auto;
+  min-height: 120px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.list li {
+  padding: 8px 4px;
+  border-top: 1px solid var(--ui-black-transparent);
+}
+
+.list img {
+  flex: 0 0 auto;
+  width: 80px;
+  height: 60px;
+  border-radius: 4px;
+  object-fit: contain;
+  background: white;
+}
+
+.list strong,
+.list small {
+  display: block;
+}
+
+.list small {
+  margin-top: 3px;
+  opacity: 0.75;
+}
+
+.list .empty {
+  display: block;
+  padding: 24px 4px;
+}
+
+.current {
+  padding: 0 14px;
+  opacity: 0.75;
+}
+
+.foot {
+  font-size: 12px;
+}
