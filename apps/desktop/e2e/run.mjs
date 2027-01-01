@@ -1157,7 +1157,13 @@ try {
     // And back again, by hand this time.
     await page.click('[data-agentwarp-history]');
     await page.click(`dialog[data-agentwarp-versions] li[data-version="${other}"] button`);
-    await until('the state from before', async () => /went wrong/.test(await canvasText()));
+    await until('the state from before', async () => /went wrong/.test(await canvasText()) && !(await page.$('[class*="loader_background"]')));
+    await until('T3 after the loading screen', t3Visible);
+    // Nobody told the agent, so it has to look again before it does anything.
+    const unaware = await mcp.tool('versions', {action: 'save'});
+    assert.equal(unaware.ok, false, unaware.text);
+    assert.match(unaware.text, /Read the state again/);
+    assert.equal((await state()).unsaved, true);
     assert.doesNotMatch(entry(), /went wrong/, 'the file waits');
     assert.match(await use({action: 'save'}), /Saved to saved\.sb3/);
     assert.match(entry(), /went wrong/);

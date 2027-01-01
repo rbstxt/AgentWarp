@@ -13,7 +13,6 @@ const STRINGS = {
     keep: '今の状態を残す',
     name: '名前（例: 2番まで完成）',
     restore: 'この版に戻す',
-    restoring: '戻しています…',
     hint: '戻す前の状態も自動で残るので、いつでも行き来できます。ファイルは保存するまで変わりません。',
     empty: 'まだ版がありません。保存したときと、エージェントが編集を始める前に自動で残ります。',
     all: 'ほかの作品の版・削除・書き出し',
@@ -33,7 +32,6 @@ const STRINGS = {
     keep: 'Keep this version',
     name: 'Name (for example: chorus done)',
     restore: 'Go back to this',
-    restoring: 'Going back…',
     hint: 'What you have now is kept too, so you can always return. The file does not change until you save.',
     empty: 'No versions yet. One is kept whenever you save, and before an agent starts editing.',
     all: 'Other projects, deleting, exporting',
@@ -72,7 +70,8 @@ export default ({versions, getLocale, getTitle, openRestorePoints}) => {
     const close = button('✕', () => dialog.close(), styles.close);
     close.title = strings.close;
     close.setAttribute('aria-label', strings.close);
-    head.append(element('h2', '', `${strings.title} — ${getTitle()}`), close);
+    const heading = element('h2');
+    head.append(heading, close);
 
     const problem = element('p', styles.problem);
     problem.setAttribute('role', 'alert');
@@ -126,6 +125,7 @@ export default ({versions, getLocale, getTitle, openRestorePoints}) => {
     }, styles.link));
 
     const refresh = async () => {
+      heading.textContent = `${strings.title} — ${getTitle()}`;
       const {file: fileName, unsaved} = versions.status();
       fileText.textContent = `${fileName || strings.noFile}${fileName || unsaved ? ` — ${unsaved ? strings.unsaved : strings.saved}` : ''}`;
       const {versions: all} = await versions.list();
@@ -146,11 +146,11 @@ export default ({versions, getLocale, getTitle, openRestorePoints}) => {
         if (v.current) {
           item.append(element('span', styles.current, strings.current));
         } else {
-          const back = button(strings.restore, () => during(back, strings.restoring, async () => {
-            await versions.restore(v.id);
+          item.append(button(strings.restore, () => {
+            // This would lie over the loading screen and over questions about the extensions of the project.
             dialog.close();
+            versions.restore(v.id).catch((error) => window.alert((error && error.message) || String(error)));
           }));
-          item.append(back);
         }
         return item;
       }));

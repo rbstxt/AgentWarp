@@ -201,7 +201,7 @@ export class LiveEditor {
     const run = async () => {
       if (!has(METHODS, method)) throw new LiveError('unknown-method', `unknown method ${method}`);
       if (params.session && params.session !== this.session) {
-        throw new LiveError('project-changed', 'Another project was opened in the editor since you last looked. Read the state again before editing.');
+        throw new LiveError('project-changed', 'Another project, or another version of this one, was opened in the editor since you last looked. Read the state again before editing.');
       }
       if (!this.versions || !EDITS.has(method)) return METHODS[method]();
       await this.versions.beforeEdit();
