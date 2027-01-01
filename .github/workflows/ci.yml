@@ -124,7 +124,7 @@ jobs:
         run: |
           npm install -g t3@0.1.18
           sudo apt-get update -qq
-          sudo apt-get install -y -qq imagemagick xvfb fonts-noto-cjk
+          sudo apt-get install -y -qq imagemagick xdotool xvfb fonts-noto-cjk
           # Ubuntu blocks Chromium's sandbox for programs it does not know.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Run

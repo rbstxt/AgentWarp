@@ -692,3 +692,71 @@ test('a number that became text when the script was drawn again is not an edit',
     numbers[0].fields.NUM.value = 7;
     await p.use('undo_edit', {});
 });
+
+test('search finds a name in every sprite, and what each script does with it', async () => {
+    const p = await open(TEMPLATE);
+    await p.use('create_variable', { name: 'score' });
+    await p.use('create_variable', { name: 'score max' });
+    await p.use('create_sprite', { name: 'Cat', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9"/></svg>' });
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [
+        { code: 'whenFlagClicked(() => {\n  setVariableTo(vars.score, 0);\n  forever(() => {\n    ifThen(greaterThan(vars.score, 9), () => {\n      broadcast("Won");\n    });\n  });\n});' },
+        { code: 'define("jump %n", { warp: false }, (height = 10) => {\n  changeY(height);\n  call("jump %n", 1);\n});' },
+    ] });
+    const cat = await p.use('edit_scripts', { sprite: 'Cat', edits: [{ code: 'whenBroadcastReceived("Won", () => {\n  say(join("points: ", vars.score));\n});' }] });
+    const id = /script (a\d+) rev/.exec(cat)![1];
+
+    const found = await p.use('search_project', { find: 'score' });
+    assert.match(found, /^variable "score" \(all sprites\)$/m);
+    assert.match(found, /^ {2}set in Sprite1 script a\d+: setVariableTo\(vars\.score, "0"\);$/m);
+    assert.match(found, /^ {2}read in Sprite1 script a\d+: ifThen\(.*vars\.score.*\);$/m, 'one line, without what is inside');
+    assert.match(found, new RegExp(`^ {2}read in Cat script ${id}: say\\(join\\("points: ", vars\\.score\\)\\);$`, 'm'));
+    assert.match(found, /Names that contain it: variable "score max"/);
+    assert.match(await p.use('search_project', { find: 'score max' }), /no script uses it/);
+
+    const message = await p.use('search_project', { find: 'won', kind: 'message' });
+    assert.match(message, /sent in Sprite1 script/);
+    assert.match(message, new RegExp(`received in Cat script ${id}`));
+    assert.match(await p.use('search_project', { find: 'jump', kind: 'block' }), /defined in Sprite1[^]*called in Sprite1/);
+    assert.match(await p.use('search_project', { find: 'points:' }), new RegExp(`^In the code:\\n {2}Cat script ${id}: say`, 'm'));
+    assert.match(await p.use('search_project', { find: 'nowhere' }), /Nothing in the project contains "nowhere"/);
+    await assert.rejects(p.use('search_project', { find: ' ' }), /Give a name/);
+});
+
+test('an edit is checked against the whole project, and only what it caused is reported', async () => {
+    const p = await open(TEMPLATE);
+    const edit = (sprite: string, ...edits: any[]) => p.use('edit_scripts', { sprite, edits });
+    await p.use('create_sprite', { name: 'Cat', svg: '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><rect width="9" height="9"/></svg>' });
+    const sent = await edit('Sprite1', { code: 'whenFlagClicked(() => {\n  broadcast("go");\n});' });
+    const [, id, rev] = /script (a\d+) rev (\S+):/.exec(sent)!;
+    assert.match(sent, new RegExp(`check: message "go" is sent, but no script receives it \\(Sprite1 script ${id}\\)`));
+    const received = await edit('Cat', { code: 'whenBroadcastReceived("GO", () => {\n  show();\n});' });
+    assert.match(received, /check: nothing in the project was left unconnected/, 'connected across sprites, whatever the case');
+    // Taking the last sender away breaks the other sprite.
+    assert.match(await edit('Sprite1', { script: id, rev, code: null }), /check: a script waits for message "go", but nothing sends it \(Cat script a\d+\)/);
+    assert.match(await edit('Sprite1', { code: HELLO }), /nothing in the project/, 'old problems are not repeated');
+
+    await p.use('create_variable', { name: 'speed' });
+    assert.match(await edit('Sprite1', { code: 'whenFlagClicked(() => {\n  moveSteps(vars.speed);\n});' }), /check: variable "speed" is read, but no script sets it/);
+    assert.match(await edit('Cat', { code: 'whenFlagClicked(() => {\n  setVariableTo(vars.speed, 3);\n});' }), /nothing in the project/);
+
+    assert.match(await edit('Sprite1', { code: 'define("spin", { warp: false }, () => {\n  turnRight(5);\n  call("spin");\n});' }), /check: custom block "spin" is defined, but nothing calls it/);
+    assert.match(await edit('Sprite1', { code: 'whenFlagClicked(() => {\n  call("spin");\n});' }), /nothing in the project/);
+    assert.match(await edit('Sprite1', { code: 'script(() => {\n  moveSteps(10);\n});' }), /check: this script has no hat block/);
+    assert.match(await edit('Sprite1', { code: 'whenStartAsClone(() => {\n  show();\n});' }), /check: a script waits for clones, but nothing makes a clone of Sprite1/);
+    assert.match(await edit('Cat', { code: 'whenFlagClicked(() => {\n  createCloneOf("Sprite1");\n});' }), /nothing in the project/);
+
+    // With names made while running, any message may be meant.
+    await edit('Cat', { code: 'whenFlagClicked(() => {\n  broadcast(join("level ", 1));\n});' });
+    assert.match(await edit('Sprite1', { code: 'whenBroadcastReceived("level 1", () => {\n  show();\n});' }), /nothing in the project/);
+});
+
+test('rewriting any script of a real project as it is reports nothing, and every use has a place', async () => {
+    for (const file of ['eval/fixtures/platformer-853110869.sb3', 'eval/fixtures/lightcube-134430880.sb3']) {
+        const p = await open(file);
+        const target = p.vm.runtime.targets.find((t: any) => t.isOriginal && !t.isStage && t.blocks._scripts.length);
+        const [script] = await p.scripts(target.getName());
+        assert.match(await p.use('edit_scripts', { sprite: target.getName(), edits: [{ script: script.id, rev: script.rev, code: script.code }] }), /check: nothing in the project/, file);
+        const names = Object.values<any>(p.target('Stage').variables).map((v) => v.name);
+        for (const name of names.slice(0, 10)) assert.doesNotMatch(await p.use('search_project', { find: name }), /undefined|script a\d+: $/m, `${file} ${name}`);
+    }
+});

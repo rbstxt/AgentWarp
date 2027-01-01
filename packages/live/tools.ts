@@ -4,7 +4,8 @@ import { basename, extname, isAbsolute } from 'node:path';
 import { makeId } from '../core/ids.ts';
 import { LiveError, type Call } from './connection.ts';
 import type { BlockSpec } from '../core/catalog/index.ts';
-import { EditError, placeComment, planEdits, readBlock, readComments, readScripts, tidyPlaces, type CommentText, type EditRequest, type ScriptText, type Snapshot } from './project-text.ts';
+import { EditError, placeComment, planEdits, readBlock, readComments, readScripts, readStatements, tidyPlaces, type CommentText, type EditRequest, type ScriptText, type Snapshot } from './project-text.ts';
+import { looseEnds, thingsOf, viewOf, type Kind, type Use, type View } from './uses.ts';
 
 export type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
 
@@ -86,6 +87,60 @@ function usage(spec: BlockSpec): string {
 }
 const firstLine = (code: string): string => code.split('\n').find((l) => l.trim() && !l.startsWith('//')) ?? '';
 
+const MAX_THINGS = 20;
+const MAX_LINES = 120;
+const ROLES: Array<[Use['role'], string]> = [['define', 'defined'], ['set', 'set'], ['send', 'sent'], ['receive', 'received'], ['call', 'called'], ['read', 'read'], ['use', 'used']];
+
+function search(views: View[], find: string, kind?: Kind | 'text'): string {
+    const wanted = find.toLowerCase();
+    const scripts = new Map<View, ScriptText[]>();
+    const scriptsOf = (view: View) => {
+        if (!scripts.has(view)) scripts.set(view, readScripts(view.snapshot));
+        return scripts.get(view)!;
+    };
+    const out: string[] = [];
+    let left = MAX_LINES;
+    let hidden = 0;
+    const line = (l: string) => {
+        if (left-- > 0) out.push(l);
+        else hidden++;
+    };
+
+    const named = kind === 'text' ? [] : thingsOf(views).filter((t) => (!kind || t.kind === kind) && t.name.toLowerCase().includes(wanted));
+    const exact = named.filter((t) => t.name.toLowerCase() === wanted);
+    const things = exact.length ? exact : named;
+    for (const thing of things.slice(0, MAX_THINGS)) {
+        out.push(`${thing.kind} ${JSON.stringify(thing.name)} (${thing.owner ?? 'all sprites'})`);
+        let any = false;
+        for (const [role, word] of ROLES) {
+            for (const view of views) {
+                const ids = [...new Map(view.uses.filter((u) => u.key === thing.key && u.role === role).map((u) => [u.statement, u.top]))];
+                if (!ids.length) continue;
+                any = true;
+                const statements = readStatements(view.snapshot, ids.slice(0, MAX_LINES).map(([id]) => id));
+                ids.forEach(([, top], i) => line(`  ${word} in ${view.snapshot.target.name} script ${scriptsOf(view).find((s) => s.top === top)?.id}: ${(statements[i] ?? '').slice(0, 240)}`));
+            }
+        }
+        if (!any) out.push('  no script uses it');
+    }
+    if (things.length > MAX_THINGS) out.push(`Also: ${things.slice(MAX_THINGS, MAX_THINGS + 100).map((t) => `${t.kind} ${JSON.stringify(t.name)}`).join(', ')}${things.length > MAX_THINGS + 100 ? ', …' : ''}`);
+    if (exact.length && named.length > exact.length) out.push(`Names that contain it: ${named.filter((t) => !exact.includes(t)).slice(0, 50).map((t) => `${t.kind} ${JSON.stringify(t.name)}`).join(', ')}`);
+
+    if (kind === 'text' || (!kind && !exact.length)) {
+        const before = out.length;
+        for (const view of views) {
+            const { name } = view.snapshot.target;
+            for (const s of scriptsOf(view)) {
+                for (const l of s.code.split('\n')) if (l.toLowerCase().includes(wanted)) line(`  ${name} script ${s.id}: ${l.trim().slice(0, 240)}`);
+            }
+            for (const c of readComments(view.snapshot)) if (!c.script && c.text.toLowerCase().includes(wanted)) line(`  ${name} comment ${c.id}: ${c.text.replace(/\s+/g, ' ').slice(0, 240)}`);
+        }
+        if (out.length > before) out.splice(before, 0, 'In the code:');
+    }
+    if (hidden) out.push(`and ${hidden} more places. Search for something narrower, or give kind.`);
+    return out.length ? out.join('\n') : `Nothing in the project ${kind && kind !== 'text' ? `is a ${kind} named` : 'contains'} ${JSON.stringify(find)}.`;
+}
+
 interface Seen {
     scripts: Map<string, ScriptText>;
     costumes: Map<string, string>;
@@ -109,6 +164,33 @@ export function createTools(call: Call): Tool[] {
             scripts: new Map(scripts.map((s) => [s.id, s])),
             costumes: new Map(snapshot.target.costumes.map((c: any) => [c.name, c.assetId])),
         });
+    };
+
+    /** Every other sprite of the project, and the Stage. */
+    const loadOthers = async ({ stage, others }: Snapshot): Promise<Snapshot[]> => {
+        const out: Snapshot[] = [];
+        for (const t of [...(stage ? [stage] : []), ...others]) out.push(await call('snapshot', { targetId: t.id }));
+        return out;
+    };
+
+    /** What an edit left unconnected anywhere in the project, that was not so before it. */
+    const check = async (before: Snapshot, after: Snapshot): Promise<string[]> => {
+        try {
+            const others = (await loadOthers(after)).map(viewOf);
+            const old = looseEnds([viewOf(before), ...others]);
+            const found = [...looseEnds([viewOf(after), ...others])].filter(([key]) => !old.has(key)).map(([, end]) => end);
+            if (!found.length) return ['check: nothing in the project was left unconnected.'];
+            const labels = new Map([after, ...others.map((v) => v.snapshot)].map((s) => [s.target.name, s]));
+            const label = (sprite?: string, top?: string) => (sprite && top ? readScripts(labels.get(sprite)!).find((s) => s.top === top)?.id : undefined);
+            return [
+                ...found.slice(0, 10).map(({ message, sprite, top }) => `check: ${message} (${sprite} script ${label(sprite, top)})`),
+                ...(found.length > 10 ? [`check: and ${found.length - 10} more like these`] : []),
+                'The edit is in place. Fix these unless you meant them or your next edit connects them.',
+            ];
+        } catch (error) {
+            // The edit itself went well.
+            return [`check: could not look at the whole project (${error instanceof Error ? error.message : error})`];
+        }
     };
 
     return [
@@ -163,6 +245,22 @@ export function createTools(call: Call): Tool[] {
             },
         },
         {
+            name: 'search_project',
+            description: 'Find where something is used in all sprites at once: which scripts set or read a variable or list, send or receive a message, define or call a custom block, use a costume, sound or sprite; or which code contains a text. Use it before you rename, change or delete something, and to find your way in a big project. Gives script ids for read_scripts. Names a script puts together while it runs are not found.',
+            inputSchema: object({
+                find: string('The name, or part of it; or any text in the code or comments'),
+                kind: { type: 'string', enum: ['variable', 'list', 'message', 'block', 'costume', 'backdrop', 'sound', 'sprite', 'text'], description: 'Only this kind of thing, or text for the code. Default: names, and the code if no name is exactly this' },
+            }, ['find']),
+            annotations: readOnly,
+            async run({ find, kind }: { find: string; kind?: Kind | 'text' }) {
+                if (typeof find !== 'string' || !find.trim()) throw new LiveError('bad-search', 'Give a name or text to find.');
+                const first: Snapshot = await call('snapshot', {});
+                const views = [first, ...await loadOthers(first)].map(viewOf);
+                views.sort((a, b) => Number(b.snapshot.target.isStage) - Number(a.snapshot.target.isStage));
+                return text(search(views, find.trim(), kind));
+            },
+        },
+        {
             name: 'edit_scripts',
             description: [
                 'Change, add or delete scripts of one sprite. The change appears in the open editor at once, without reloading the project: the stage keeps running and the user keeps their place. A running script uses its new blocks from its next start.',
@@ -170,6 +268,7 @@ export function createTools(call: Call): Tool[] {
                 'If the user changed a script since you read it, the edit is refused: read it again and redo your change on top of theirs.',
                 'Code: whenFlagClicked(() => { forever(() => { moveSteps(10); }); }); — vars.name and lists.name for data, define("jump %n", { warp: true }, (height = 10) => {...}) and call("jump %n", 5) for custom blocks, `// text` above a block for a comment. The arguments of call() go by position, so pass every one and write undefined for an empty slot; a boolean slot (%b, and the conditions of if, and, or, not) takes a boolean block or undefined, never a number or text. Keep the `// @a…` and `// @c…` lines. Copy the style of the scripts you read. New variables: create_variable first.',
                 'Debugger blocks (after debugger with action on): call("debugger: log %s", vars.x), and the same with warn, error, breakpoint (no %s), start timer, stop timer; read the output with debugger. They make the project run on the slower engine, so remove them when you are done. Blocks of extensions: block("opcode", { inputs: {…}, fields: {…} }), as add_extension or extensions lists them.',
+                'The answer ends with a check of the whole project: messages nobody receives or sends, custom blocks nobody calls, variables nobody sets, scripts nothing starts, as far as this edit caused them.',
             ].join('\n'),
             inputSchema: object({
                 sprite: string('Sprite name, or "Stage"'),
@@ -211,6 +310,7 @@ export function createTools(call: Call): Tool[] {
                     `Applied as edit ${result.edit}.${result.running ? ' The project is running; the new blocks take effect the next time these scripts start.' : ''}`,
                     ...plan.warnings.map((w) => `warning: ${w}`),
                     ...touched.map((s) => `script ${s.id} rev ${s.rev}: ${firstLine(s.code).slice(0, 140)}`),
+                    ...await check(snapshot, after.snapshot),
                 ].join('\n'));
             },
         },

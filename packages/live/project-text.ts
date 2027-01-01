@@ -241,6 +241,9 @@ export function tidyPlaces(snapshot: Snapshot): Array<{ top: string; x: number; 
     return known(snapshot, () => [...cleanUpPlus(snapshot.target).blocks].map(([top, { x, y }]) => ({ top, x: Math.round(x), y: Math.round(y) })));
 }
 
+/** Without the script(() => {…}) around blocks that have no hat. */
+const bare = (text: string): string => (text.startsWith('script(') ? text.replace(/^script\(\(\) => \{\n?|\n?\}\);$/g, '').replace(/^ {2}/gm, '') : text).trim();
+
 /** One block (with what is plugged into it, without what follows) as text. */
 export const readBlock = (snapshot: Snapshot, blockId: string): string | null => known(snapshot, () => blockText(withAddons(snapshot), blockId));
 
@@ -251,7 +254,21 @@ function blockText(snapshot: Snapshot, blockId: string): string | null {
     if (!found) return null;
     const alone: Block = { ...found, next: undefined, comment: undefined };
     const text = print({ kind: 'stack', top: alone }, snapshot);
-    return hideMarks(text).replace(/^script\(\(\) => \{\n?|\n?\}\);$/g, '').replace(/^ {2}/gm, '').trim();
+    return hideMarks(bare(text));
+}
+
+/** Statements in one line each, without the blocks inside and after them. Null for what is not there. */
+export function readStatements(snapshot: Snapshot, blockIds: string[]): Array<string | null> {
+    return known(snapshot, () => {
+        const full = withAddons(snapshot);
+        const { nodeById } = extract(full);
+        return blockIds.map((id) => {
+            const node = nodeById.get(id);
+            if (!node) return null;
+            const inputs = Object.fromEntries(Object.entries(node.inputs).filter(([, i]) => i.kind !== 'stack'));
+            return hideMarks(bare(print({ kind: 'stack', top: { ...node, inputs, next: undefined, comment: undefined } }, full))).replace(/\s+/g, ' ');
+        });
+    });
 }
 
 function declsOf(target: any): TargetDecls {

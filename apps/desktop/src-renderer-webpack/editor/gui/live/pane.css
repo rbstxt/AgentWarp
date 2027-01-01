@@ -91,7 +91,8 @@
 
 :global(.aw-pane.aw-t3) .host,
 .cover .host,
-.area .host {
+.area .host,
+.left .host {
   display: flex;
 }
 
@@ -168,4 +169,158 @@
    With no sprites to drop on, blocks stay inside the code area. The backpack below stays in reach. */
 :global(body.aw-t3-open [class*="gui_blocks-wrapper"] .injectionDiv) {
   clip-path: inset(-100vh 0);
+}
+
+/* T3 in place of the block palette. Above the categories (40) and their buttons (42), below labels of
+   the stage (45). */
+.left {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 44;
+  display: flex;
+  flex-direction: column;
+  width: var(--aw-left);
+  padding: 2px 8px 0 0;
+  box-sizing: border-box;
+  background: var(--ui-primary);
+}
+
+.left .bar {
+  margin-bottom: 2px;
+}
+
+.left .host {
+  border-radius: 0;
+}
+
+.divider {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.divider::after {
+  content: "";
+  position: absolute;
+  top: calc(50% - 16px);
+  left: 2px;
+  width: 4px;
+  height: 32px;
+  border-radius: 2px;
+  background: var(--text-primary);
+  opacity: 0.25;
+}
+
+.divider:hover,
+.divider:focus-visible,
+.divider.dragging {
+  outline: none;
+  background: var(--looks-transparent);
+}
+
+.divider:hover::after,
+.divider:focus-visible::after,
+.divider.dragging::after {
+  background: var(--looks-secondary);
+  opacity: 1;
+}
+
+.trash {
+  display: none;
+  position: absolute;
+  inset: 34px 8px 0 0;
+  z-index: 1;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--looks-secondary);
+  background: var(--ui-secondary);
+  color: var(--text-primary);
+  font-size: 0.8rem;
+}
+
+:global(body.aw-t3-trash) .trash {
+  display: flex;
+}
+
+/* The palette goes out of sight to the left, and the code starts where T3 ends. Blocks may stick out
+   to the right, and over T3 only while it has stepped aside for them. */
+:global(body.aw-t3-left [class*="gui_blocks-wrapper"] .injectionDiv) {
+  left: calc(var(--aw-left) - var(--aw-palette));
+  clip-path: inset(-100vh -100vw -100vh var(--aw-palette));
+}
+
+/* Any clip-path would also put the dragged block behind the panel. */
+:global(body.aw-t3-left.aw-t3-trash [class*="gui_blocks-wrapper"] .injectionDiv) {
+  clip-path: none;
+}
+
+/* Nothing of it can fold, unfold or be clicked there. Blocks in it still need to be measured. */
+:global(body.aw-t3-left .blocklyToolboxDiv),
+:global(body.aw-t3-left .injectionDiv > .blocklyFlyout),
+:global(body.aw-t3-left .injectionDiv > .blocklyFlyoutScrollbar),
+:global(body.aw-t3-left .sa-flyout-border-1),
+:global(body.aw-t3-left .sa-flyout-border-2) {
+  visibility: hidden !important;
+}
+
+:global(body.aw-t3-left .sa-flyout-placeHolder) {
+  pointer-events: none;
+}
+
+.toT3 {
+  position: absolute;
+  bottom: var(--aw-extensions, 3.25rem);
+  left: 0;
+  z-index: 42;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: calc(3.75rem + 1px);
+  height: 2.75rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--ui-black-transparent);
+  border-right: 1px solid var(--ui-black-transparent);
+  background: var(--ui-secondary);
+  color: var(--text-primary);
+  font: 0.65rem "Helvetica Neue", Helvetica, Arial, sans-serif;
+  cursor: pointer;
+}
+
+.toT3:hover,
+.toT3:focus-visible {
+  outline: none;
+  color: var(--looks-secondary);
+}
+
+.toT3 svg {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+/* The list of categories ends above the button. */
+:global(body.aw-to-t3:not(.sa-columns-enabled) [class*="gui_blocks-wrapper"] .injectionDiv .blocklyToolboxDiv) {
+  height: calc(100% - var(--aw-extensions, 3.25rem) - 2.75rem) !important;
+}
+
+/* With categories in two columns there is no column to put it in. */
+:global(body.sa-columns-enabled) .toT3 {
+  bottom: 8px;
+  left: 8px;
+  flex-direction: row;
+  gap: 4px;
+  width: auto;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-black-transparent);
+  border-radius: 14px;
 }

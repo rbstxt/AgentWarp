@@ -23,8 +23,12 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
 - **作品まわりの操作もできます**：スクリプトの位置、コメント（ブロック付き・独立）、変数やリストのモニター（表示・スタイル・位置）、
   FPS・ターボモード・ユーザー名などの設定、デバッガー（ログ・ブレークポイント・1ブロックずつ実行）、拡張機能の追加と更新。
   公式ギャラリー以外の拡張機能は、TurboWarp の確認画面で許可したときだけ読み込まれます。
+- **作品全体を見渡します**：変数・メッセージ・自作ブロックなどを使っている場所を、全スプライトからまとめて検索できます。
+  編集のたびに作品全体を確認し、受け取る相手のいないメッセージや、どこからも呼ばれないブロックができたらエージェントに知らせます。
 - **コード欄の場所でも使えます**：「コード / コスチューム / 音」の並びの「T3 Code」タブを選ぶと、ステージとスプライトを残したまま、
   コード欄の場所に T3 が入ります。
+- **ブロックパレットの場所でも使えます**：カテゴリー一覧の下の「T3 Code」を押すと、左のブロックパレットが T3 に替わります。
+  境界線をドラッグすると幅が変わり、「ブロックパレット」を押すと元に戻ります。
 - **T3 を大きく表示できます**：タブの右の「⤢」で、メニューバーより下の全体に広がります。「⤡」で元に戻ります。
 - **自分の編集が優先されます**：エージェントが読んだ後に自分が変えたスクリプトは上書きされません。
   「↶ AIの編集」ボタンは、エージェントの変更だけを元に戻します。
@@ -129,8 +133,13 @@ AgentWarp is a desktop app: TurboWarp's editor with [T3 Code](https://github.com
   list monitors (visibility, style, position), settings such as FPS, turbo mode and the username, the debugger (logs,
   breakpoints, single steps), and adding or updating extensions. An extension from outside the official gallery loads
   only if you allow it in TurboWarp's own dialog.
+- **They see the whole project.** One search shows where a variable, message, custom block or other name is used in
+  all sprites. After every edit the project is checked, and the agent hears about messages nobody receives or blocks
+  nobody calls because of it.
 - **T3 fits where the code is, too.** The "T3 Code" tab next to Code, Costumes and Sounds puts T3 in place of the
   code area, with the stage and the sprites still next to it.
+- **Or where the block palette is.** "T3 Code" below the block categories swaps the palette for T3. Drag the border to
+  change its width; "Block palette" brings the palette back.
 - **T3 can fill the window.** "⤢" next to the tabs spreads it over everything below the menu bar; "⤡" puts it back.
 - **Your edits win.** A script you changed after the agent read it is never overwritten. The "↶ AI edits"
   button undoes the agent's changes only.
