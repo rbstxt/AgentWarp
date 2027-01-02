@@ -39,7 +39,7 @@ jobs:
           node-version: 26
       - name: Install dependencies
         run: |
-          for d in packages/core packages/bridge packages/bridge/client packages/acp packages/panel formats/ts tools/vmrun tools/render; do
+          for d in packages/core formats/ts tools/vmrun tools/render; do
             (cd "$d" && npm ci --ignore-scripts)
           done
       - name: Live editing and MCP
@@ -55,11 +55,6 @@ jobs:
       - name: Headless runner
         if: ${{ !cancelled() }}
         run: node tools/vmrun/test.mjs
-      - name: Bridge and ACP
-        if: ${{ !cancelled() }}
-        run: |
-          (cd packages/panel && npm run build)
-          node --test "packages/bridge/test/*.test.ts" "packages/acp/test/*.test.ts"
 
   editor:
     name: Editor

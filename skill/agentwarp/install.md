@@ -4,7 +4,7 @@ The skill is the directory `skill/agentwarp/` in the agentwarp repo
 (`SKILL.md` + `references/`). It teaches a coding agent the whole workflow:
 unpack/new → orient → plan with todos → small edit → `check` →
 `run --until` / `test` → fix → repeat, plus the input/probe vocabulary,
-the test-file schema, Scratch gotchas, and live collaboration via `serve`.
+the test-file schema, and Scratch gotchas.
 It also points at the per-format reference (`formats/<F>/AGENTS.md`).
 
 Don't install anything into the user's real config — copy/symlink on request:

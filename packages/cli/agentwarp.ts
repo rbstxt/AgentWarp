@@ -15,8 +15,6 @@
 //   agentwarp layout [dir]                     overlap report of the packed project (JSON on stdout)
 //   agentwarp tidy [dir] [--target NAME]       Clean-up-Plus all (or one) target's layout in place
 //   agentwarp costumes [dir]                   collision sizes of every costume (JSON on stdout)
-//   agentwarp serve [dir] [--port N] [--token T] live-sync bridge for TurboWarp (see docs/P4-DESIGN.md)
-//   agentwarp app --root DIR --port N --token T  engine for the AgentWarp desktop app (hidden mirror per open file)
 //   agentwarp mcp                             MCP server (stdio) for the project open in the AgentWarp app
 //   agentwarp help | --help | -h
 //
@@ -25,10 +23,9 @@
 // and check --json). Formats: ts | sbpy | scratchblocks | ir-json
 // (stored in <dir>/.agentwarp/format).
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
-import { createHash, randomBytes } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { overlaps } from '../core/layout.ts';
@@ -55,9 +52,6 @@ const USAGE = `usage: agentwarp <command> [args]
   shot [dir] --frames N [--at f1,f2] [--input in.json] [--seed S] [--out DIR] [--gif]
                                  render the stage with the real renderer (PNG frames / GIF,
                                  pixel-accurate touching & pen); prints image paths + final state
-  serve [dir] [--port N] [--token T]  live-sync bridge for TurboWarp (default port 8765; token: --token, AGENTWARP_TOKEN, or ~/.config/agentwarp/token)
-  app --root DIR --port N --token T   engine of the AgentWarp desktop app: the project open in the
-                                 editor gets a hidden text mirror under DIR (one per file); no workspace to manage
   mcp                            MCP server (stdio): read and edit the project open in the AgentWarp app
   help                           this text`;
 
@@ -514,7 +508,7 @@ async function unpackProject(src: string, dir: string, name: string): Promise<Di
     const r = await unpackSb3(resolve(src), resolve(dir), format);
     await writeFile(join(dir, '.agentwarp', 'format'), name + '\n');
     if (name === 'ts') await tsTypes(resolve(dir));
-    // Project-level agent docs (P5: the bridge runs agents with
+    // Project-level agent docs (agents run with
     // cwd = project dir). Never overwrite the author's own files.
     const agentsMd = join(resolve(dir), 'AGENTS.md');
     if (!existsSync(agentsMd)) {
@@ -533,141 +527,13 @@ async function unpackProject(src: string, dir: string, name: string): Promise<Di
             `project-wide \`agentwarp.json\` (extensions, monitors); \`tests/*.test.json\` (headless scenarios).\n` +
             `\n` +
             `Loop: edit → \`agentwarp check\` → \`agentwarp test\` / \`agentwarp run --until …\` → \`agentwarp shot\` to look → fix.\n` +
-            `Write a test for every feature. Keep diffs small; if a human has the project open in TurboWarp\n` +
-            `(\`agentwarp serve\`), files may be rewritten by the bridge — re-read before editing.\n`);
+            `Write a test for every feature. Keep diffs small.\n`);
     }
     const claudeMd = join(resolve(dir), 'CLAUDE.md');
     if (!existsSync(claudeMd)) {
         await writeFile(claudeMd, `@AGENTS.md\n`);
     }
     return r.diagnostics;
-}
-
-/** Does the text dir at `dir` hold the same project (fingerprint) as `project`? */
-async function dirHoldsProject(dir: string, project: unknown): Promise<boolean> {
-    try {
-        const { projectFingerprint } = await import('../bridge/fingerprint.ts');
-        const base = JSON.parse(await readFile(join(dir, '.agentwarp', 'base.json'), 'utf8'));
-        return projectFingerprint(base) === projectFingerprint(project);
-    } catch {
-        return false;
-    }
-}
-
-const safeName = (s: string): string =>
-    s.trim().replace(/\.sb3$/i, '').replace(/[\/\\:*?"<>|\u0000-\u001f]+/g, '-').replace(/^\.+/, '').trim().slice(0, 60);
-
-/**
- * Desktop app: the hidden text mirror for the project open in the editor. One per saved file
- * (keyed by its path) so reopening a file keeps its mirror (and the agent's history); unsaved
- * projects get a fresh one. The mirror is a cache: the .sb3 the user saves is the real project,
- * so a mirror that no longer matches its file is rebuilt from the editor's copy.
- */
-async function mirrorFor(root: string, p: { sb3: Buffer; title: string; key: string }, format: string): Promise<string> {
-    const { loadSb3Buffer } = await import('../core/sb3.ts');
-    const incoming = await loadSb3Buffer(p.sb3);
-    let dir: string;
-    if (p.key) {
-        const hash = createHash('sha256').update(p.key).digest('hex').slice(0, 10);
-        const base = join(root, `${safeName(basename(p.key)) || 'project'}-${hash}`);
-        // The same file open in two windows: each engine gets its own mirror.
-        dir = base;
-        for (let i = 2; mirrorLockedByOther(dir); i++) dir = `${base}~${i}`;
-        if (existsSync(dir) && (await dirHoldsProject(dir, incoming.project))) {
-            await lockMirror(dir);
-            process.stdout.write(`mirror ${dir} (reused)\n`);
-            return dir;
-        }
-    } else {
-        const d = new Date();
-        const p2 = (n: number) => String(n).padStart(2, '0');
-        const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
-        dir = join(root, `untitled-${stamp}-${randomBytes(2).toString('hex')}`);
-    }
-    await rm(dir, { recursive: true, force: true });
-    const tmp = await mkdtemp(join(tmpdir(), 'agentwarp-mirror-'));
-    try {
-        await writeFile(join(tmp, 'editor.sb3'), p.sb3);
-        await mkdir(dir, { recursive: true });
-        const diags = await unpackProject(join(tmp, 'editor.sb3'), dir, format);
-        printDiags(diags.filter((d) => d.severity === 'error'), dir);
-    } finally {
-        await rm(tmp, { recursive: true, force: true });
-    }
-    const where = p.key ? `the file ${p.key}` : `an unsaved project${p.title ? ` ("${p.title}")` : ''}`;
-    await writeFile(join(dir, 'AGENTS.md'), (await readFile(join(dir, 'AGENTS.md'), 'utf8')) +
-        `\n## Live in the AgentWarp editor\n` +
-        `This folder is the working copy of ${where}, open in the AgentWarp editor right now.\n` +
-        `Every edit you save here appears in the editor within about a second, and the user's edits in\n` +
-        `the editor are written back here. The user saves the .sb3 from the editor (File > Save);\n` +
-        `never create, export or overwrite .sb3 files yourself.\n`);
-    await lockMirror(dir);
-    process.stdout.write(`mirror ${dir} (new)\n`);
-    return dir;
-}
-
-/** Desktop app: a mirror in use by a running engine (another window) carries that engine's pid. */
-function mirrorLockedByOther(dir: string): boolean {
-    try {
-        const pid = Number(readFileSync(join(dir, '.agentwarp', 'engine.pid'), 'utf8'));
-        if (!Number.isInteger(pid) || pid === process.pid) return false;
-        process.kill(pid, 0);
-        return true;
-    } catch {
-        return false;
-    }
-}
-
-let lockedMirror: string | null = null;
-async function lockMirror(dir: string): Promise<void> {
-    if (lockedMirror && lockedMirror !== dir) await rm(join(lockedMirror, '.agentwarp', 'engine.pid'), { force: true });
-    await mkdir(join(dir, '.agentwarp'), { recursive: true });
-    await writeFile(join(dir, '.agentwarp', 'engine.pid'), String(process.pid));
-    lockedMirror = dir;
-}
-
-/** Desktop app: forget mirrors of unsaved projects after a week. */
-async function pruneMirrors(root: string): Promise<void> {
-    const weekAgo = Date.now() - 7 * 24 * 3600 * 1000;
-    for (const e of await readdir(root).catch(() => [] as string[])) {
-        if (!e.startsWith('untitled-')) continue;
-        const full = join(root, e);
-        try {
-            if ((await stat(full)).mtimeMs < weekAgo) await rm(full, { recursive: true, force: true });
-        } catch { /* ignore */ }
-    }
-}
-
-/** Folder for a project the user opened in TurboWarp: reuse an identical one, never overwrite. */
-async function switchWorkspace(root: string, title: string, sb3: Buffer, format: string): Promise<string> {
-    const { loadSb3Buffer } = await import('../core/sb3.ts');
-    const incoming = await loadSb3Buffer(sb3);
-    let name = title.trim().replace(/\.sb3$/i, '').replace(/[\/\\:*?"<>|\u0000-\u001f]+/g, '-').replace(/^\.+/, '').trim().slice(0, 80);
-    if (!name || /^(project|untitled|プロジェクト)$/i.test(name)) {
-        const d = new Date();
-        const p2 = (n: number) => String(n).padStart(2, '0');
-        name = `project-${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
-    }
-    const same = (candidate: string): Promise<boolean> => dirHoldsProject(candidate, incoming.project);
-    let candidate = join(root, name);
-    for (let i = 2; existsSync(candidate); i++) {
-        if (await same(candidate)) {
-            process.stdout.write(`reopened workspace ${candidate}\n`);
-            return candidate;
-        }
-        candidate = join(root, `${name}-${i}`);
-    }
-    const tmp = await mkdtemp(join(tmpdir(), 'agentwarp-switch-'));
-    try {
-        await writeFile(join(tmp, 'editor.sb3'), sb3);
-        await mkdir(candidate, { recursive: true });
-        const diags = await unpackProject(join(tmp, 'editor.sb3'), candidate, format);
-        printDiags(diags.filter((d) => d.severity === 'error'), candidate);
-    } finally {
-        await rm(tmp, { recursive: true, force: true });
-    }
-    process.stdout.write(`new workspace ${candidate} (from "${title || 'untitled'}")\n`);
-    return candidate;
 }
 
 async function main() {
@@ -858,118 +724,6 @@ async function main() {
                 process.exit(1);
             }
             return;
-        }
-        case 'serve': {
-            const dir = resolve(pos[0] ?? '.');
-            // Stable defaults so a TurboWarp userscript's saved connection keeps working:
-            // port 8765 and a per-user token in ~/.config/agentwarp/token (created once, 0600).
-            const port = typeof opts.port === 'string' ? Number(opts.port) : 8765;
-            if (!Number.isInteger(port) || port < 0 || port > 65535) die('serve: --port must be 0-65535');
-            let token = typeof opts.token === 'string' ? opts.token : process.env.AGENTWARP_TOKEN || undefined;
-            if (token == null) {
-                const tokenFile = join(homedir(), '.config', 'agentwarp', 'token');
-                try {
-                    token = (await readFile(tokenFile, 'utf8')).trim();
-                } catch {
-                    token = randomBytes(16).toString('hex');
-                    await mkdir(dirname(tokenFile), { recursive: true });
-                    await writeFile(tokenFile, token + '\n', { mode: 0o600 });
-                }
-            }
-            if (token.length < 16) die('serve: --token must be at least 16 characters');
-            // Adopt mode: an empty/new dir takes the project currently open in TurboWarp (the editor
-            // sends it) instead of replacing the editor's project with an empty one.
-            if (!existsSync(join(dir, '.agentwarp', 'base.json'))) {
-                const entries = existsSync(dir) ? (await readdir(dir)).filter((e) => e !== '.DS_Store') : [];
-                if (entries.length > 0) die(`serve: ${dir} is not an agentwarp project and not empty. Use an empty folder (the project open in TurboWarp is adopted), or unpack/new first.`);
-                const { waitForAdopt } = await import('../bridge/adopt.ts');
-                process.stdout.write(`TurboWarp connect dialog: URL http://127.0.0.1:${port}  token ${token}\n`);
-                process.stdout.write(`waiting for TurboWarp: the project open in the editor will be saved into ${dir}\n`);
-                let sb3: Buffer;
-                try {
-                    sb3 = (await waitForAdopt({ port, token, name: basename(dir) })).sb3;
-                } catch (e) {
-                    if ((e as NodeJS.ErrnoException)?.code === 'EADDRINUSE') die(`serve: port ${port} is in use (another agentwarp serve?). Stop it or pass --port N.`);
-                    throw e;
-                }
-                const tmp = await mkdtemp(join(tmpdir(), 'agentwarp-adopt-'));
-                try {
-                    await writeFile(join(tmp, 'editor.sb3'), sb3);
-                    await mkdir(dir, { recursive: true });
-                    const diags = await unpackProject(join(tmp, 'editor.sb3'), dir, typeof opts.format === 'string' ? opts.format : 'ts');
-                    printDiags(diags.filter((d) => d.severity === 'error'), dir);
-                } finally {
-                    await rm(tmp, { recursive: true, force: true });
-                }
-                process.stdout.write(`adopted the editor project into ${dir}\n`);
-            }
-            // Serve loop: when the user opens another project in TurboWarp (File > New / Load / a file
-            // opened at startup), the editor posts it and we move to a new workspace folder next to
-            // the current one. The previous workspace stays on disk untouched.
-            const { startServe } = await import('../bridge/server.ts');
-            const format = typeof opts.format === 'string' ? opts.format : 'ts';
-            let current = dir;
-            for (let first = true; ; first = false) {
-                let resolveSwitch!: (v: { sb3: Buffer; title: string }) => void;
-                const switched = new Promise<{ sb3: Buffer; title: string }>((r) => (resolveSwitch = r));
-                let h;
-                try {
-                    h = await startServe(current, { port, token, onSwitch: (sb3, title) => resolveSwitch({ sb3, title }) });
-                } catch (e) {
-                    if ((e as NodeJS.ErrnoException)?.code === 'EADDRINUSE') {
-                        die(`serve: port ${port} is in use (another agentwarp serve?). Stop it or pass --port N.`);
-                    }
-                    throw e;
-                }
-                if (first) {
-                    process.stdout.write(`bridge ${h.url}\n`);
-                    process.stdout.write(`TurboWarp connect dialog: URL http://127.0.0.1:${h.port}  token ${h.token}\n`);
-                }
-                process.stdout.write(`serving ${current}\n`);
-                const { sb3, title } = await switched;
-                await h.close();
-                current = await switchWorkspace(dirname(current), title, sb3, format);
-            }
-            return;
-        }
-        case 'app': {
-            // Engine of the AgentWarp desktop app (one per editor window, started by the app).
-            // There is no workspace for the user: whatever project is open in the editor gets a hidden
-            // text mirror under --root, and opening another project moves the engine to its mirror.
-            if (typeof opts.root !== 'string') die('app: --root DIR is required');
-            const root = resolve(opts.root);
-            const port = Number(opts.port);
-            if (!Number.isInteger(port) || port < 1 || port > 65535) die('app: --port must be 1-65535');
-            const token = typeof opts.token === 'string' ? opts.token : process.env.AGENTWARP_TOKEN ?? '';
-            if (token.length < 16) die('app: --token (or AGENTWARP_TOKEN) of at least 16 characters is required');
-            const format = typeof opts.format === 'string' ? opts.format : 'ts';
-            // Agents call bin/agentwarp: let it run on this same Node (Electron's in the desktop app).
-            process.env.AGENTWARP_NODE ??= process.execPath;
-            // The app went away without stopping us (crash, force quit): stop too, with the agents
-            // we started (the app runs us as the leader of our own process group).
-            const parent = Number(process.env.AGENTWARP_PARENT_PID);
-            if (parent > 1) {
-                setInterval(() => {
-                    if (process.ppid === parent) return;
-                    try { if (process.platform !== 'win32') process.kill(-process.pid, 'SIGTERM'); } catch {}
-                    process.exit(0);
-                }, 2000).unref();
-            }
-            await mkdir(root, { recursive: true });
-            await pruneMirrors(root);
-            const { waitForAdopt } = await import('../bridge/adopt.ts');
-            const { startServe } = await import('../bridge/server.ts');
-            type Opened = { sb3: Buffer; title: string; key: string };
-            let next: Opened = await waitForAdopt({ port, token, name: 'AgentWarp' });
-            for (;;) {
-                const dir = await mirrorFor(root, next, format);
-                let resolveSwitch!: (v: Opened) => void;
-                const switched = new Promise<Opened>((r) => (resolveSwitch = r));
-                const h = await startServe(dir, { port, token, onSwitch: (sb3, title, key) => resolveSwitch({ sb3, title, key }) });
-                process.stdout.write(`serving ${dir}\n`);
-                next = await switched;
-                await h.close();
-            }
         }
         case 'mcp':
             await import('../live/mcp.ts');

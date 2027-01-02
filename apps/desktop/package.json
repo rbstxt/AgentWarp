@@ -159,8 +159,8 @@
       "executableName": "agentwarp",
       "artifactName": "${productName}-${os}-${arch}-${version}.${ext}",
       "icon": "./build/",
-      "synopsis": "TurboWarp with a coding agent built in.",
-      "description": "AgentWarp is TurboWarp (a Scratch mod) with a coding agent panel: open an .sb3 and ask Claude Code, Codex or OpenCode to work on it.",
+      "synopsis": "TurboWarp with T3 Code inside.",
+      "description": "AgentWarp is TurboWarp (a Scratch mod) with T3 Code inside: its agents edit the project you have open.",
       "category": "Development",
       "desktop": {
         "entry": {

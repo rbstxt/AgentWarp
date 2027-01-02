@@ -66,7 +66,6 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
 - **チェックと実行**：`check`（構文・検証・Scratch のはまりどころの lint・型チェック、`file:line` 付き）、
   `run`/`test`（固定フレーム・乱数固定の決定的なヘッドレス実行と、JSON のテストシナリオ）、
   `shot`（本物の Scratch レンダラでステージを PNG/GIF に）。
-- **TurboWarp とライブ同期**：`serve` でテキストとエディタを双方向に同期。人とエージェントが同時に編集しても合流します。
 - **エージェント向けの手順書**：`skill/agentwarp/SKILL.md`。`new`/`unpack` はプロジェクトに `AGENTS.md` / `CLAUDE.md` を書き出します。
 
 #### セットアップ
@@ -74,7 +73,7 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
 Node.js 26 以上（`.ts` を直接実行します）。依存は各パッケージで `npm ci`：
 
 ```sh
-for d in packages/core packages/bridge packages/bridge/client packages/acp packages/panel formats/ts tools/vmrun tools/render; do
+for d in packages/core formats/ts tools/vmrun tools/render; do
   (cd "$d" && npm ci)
 done
 ```
@@ -87,15 +86,7 @@ bin/agentwarp check game/               # 構文・検証・lint・型チェッ�
 bin/agentwarp test game/                # tests/*.test.json を実行
 bin/agentwarp shot game/ --frames 90 --at 0,89 --gif
 bin/agentwarp pack game/ -o game.sb3    # テキスト → sb3
-bin/agentwarp serve game/               # TurboWarp とライブ同期 + 旧エージェントパネル（ポート 8765）
 ```
-
-**別に入れた TurboWarp Desktop で旧パネルを使う**：`packages/bridge/client/userscript.js` を
-`~/Library/Application Support/turbowarp-desktop/userscript.js`（macOS）に置いて Desktop を再起動。
-初回だけ bridge の URL とトークン（`serve` が表示、`~/.config/agentwarp/token` に保存）を入力します。
-ローダーは小さく固定で、パネル本体は bridge から読み込むため、更新時に入れ直す必要はありません。
-Web 版（turbowarp.org）では開発者ツールに `packages/bridge/client/agentwarp-client.js` を貼り付けます。
-詳しくは `packages/bridge/client/README.md`。
 
 ### 構成
 
@@ -106,9 +97,6 @@ Web 版（turbowarp.org）では開発者ツールに `packages/bridge/client/ag
 | `packages/core` | IR、展開・パック（往復変換）、配置、lint、検証、ブロック一覧 |
 | `formats/ts`, `formats/scratchblocks`, `formats/sbpy` | テキスト形式（パーサとプリンタ） |
 | `packages/cli` | `agentwarp` コマンド |
-| `packages/bridge` | ライブ同期サーバ、チェックポイント、変更サマリ |
-| `packages/acp` | ACP ホスト（パネルとエージェントの接続） |
-| `packages/panel` | エージェントパネル（React 19 + shadcn/ui、Shadow DOM 内） |
 | `tools/vmrun`, `tools/render` | ヘッドレス実行（TurboWarp scratch-vm）と描画（scratch-render） |
 | `skill/agentwarp` | エージェント向けの手順書 |
 | `docs/`, `eval/` | 設計メモ、評価の記録 |
@@ -177,8 +165,6 @@ The repository also has a CLI that unpacks an `.sb3` into text to edit and test 
 - **Check and run**: `check` (parse, validation, Scratch-gotcha lint, type check, with `file:line`),
   `run`/`test` (deterministic headless runs: fixed frames, seeded RNG, JSON test scenarios), `shot`
   (PNG/GIF of the stage with the real Scratch renderer).
-- **Live sync with TurboWarp**: `serve` keeps the text directory and the editor in sync both ways; human
-  and agent edits merge.
 - **Agent playbook**: `skill/agentwarp/SKILL.md`; `new`/`unpack` write `AGENTS.md` / `CLAUDE.md` into
   the project.
 
@@ -194,14 +180,7 @@ bin/agentwarp check game/
 bin/agentwarp test game/
 bin/agentwarp shot game/ --frames 90 --at 0,89 --gif
 bin/agentwarp pack game/ -o game.sb3
-bin/agentwarp serve game/               # live sync + the older agent panel (port 8765)
 ```
-
-**The older agent panel in a separate TurboWarp Desktop**: copy `packages/bridge/client/userscript.js` to
-`~/Library/Application Support/turbowarp-desktop/userscript.js` (macOS) and restart Desktop. Enter the
-bridge URL and token once (printed by `serve`, stored in `~/.config/agentwarp/token`). The loader is tiny
-and stable; the panel itself is served by the bridge, so updates need no reinstall. On turbowarp.org,
-paste `packages/bridge/client/agentwarp-client.js` into devtools. See `packages/bridge/client/README.md`.
 
 ---
 
