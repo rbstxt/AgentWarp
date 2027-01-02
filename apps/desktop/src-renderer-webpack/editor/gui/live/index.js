@@ -59,7 +59,7 @@ window.agentwarpSetAddon = setAddonEnabled; // for e2e/run.mjs
 
 const start = (store) => {
   const getGUI = () => store.getState().scratchGui;
-  const versions = makeVersions(store);
+  const versions = makeVersions(store, () => live);
   const versionsDialog = makeVersionsDialog({
     versions,
     getLocale: () => store.getState().locales.locale,

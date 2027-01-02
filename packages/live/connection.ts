@@ -24,6 +24,8 @@ export interface OpenProject {
     title: string;
     /** Where it is saved, or null. */
     file: string | null;
+    /** Its name, if this window shows an alternative to the project. */
+    alternative?: string | null;
 }
 
 /** Calls to one project after another, or to several side by side. Which one is never guessed from what the user looks at. */
@@ -60,7 +62,7 @@ const isIn = (folder: string, file: string): boolean => {
 };
 
 export const nameOf = (p: OpenProject): string => `open-${p.window}`;
-export const describe = (p: OpenProject): string => `${nameOf(p)}: ${JSON.stringify(p.title || 'untitled')}${p.id ? `, id ${p.id}` : ''}, ${p.file ?? 'not saved yet'}`;
+export const describe = (p: OpenProject): string => `${nameOf(p)}: ${JSON.stringify(p.title || 'untitled')}${p.alternative ? `, alternative ${JSON.stringify(p.alternative)}` : ''}${p.id ? `, id ${p.id}` : ''}, ${p.file ?? (p.alternative ? 'kept in the history' : 'not saved yet')}`;
 
 export function connect(file = process.env.AGENTWARP_LIVE_FILE ?? join(homedir(), '.config', 'agentwarp', 'live.json'), folder = process.cwd()): Connection {
     const current = new AsyncLocalStorage<OpenProject>();
@@ -103,6 +105,8 @@ export function connect(file = process.env.AGENTWARP_LIVE_FILE ?? join(homedir()
             const found = [
                 all.filter((p) => nameOf(p) === name),
                 all.filter((p) => path && p.file && samePath(p.file, path)),
+                // Alternatives share the id of their project.
+                all.filter((p) => p.id === name && !p.alternative),
                 all.filter((p) => p.id === name),
                 all.filter((p) => p.title === name),
             ].find((list) => list.length) ?? [];

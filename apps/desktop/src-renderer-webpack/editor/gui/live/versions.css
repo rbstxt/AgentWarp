@@ -145,3 +145,23 @@
 .foot {
   font-size: 12px;
 }
+
+.dialog h3 {
+  margin: 0 0 4px;
+  font-size: 0.9rem;
+}
+
+.alternatives {
+  max-height: 130px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.alternatives li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px;
+}

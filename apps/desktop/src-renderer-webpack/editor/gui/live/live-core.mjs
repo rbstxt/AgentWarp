@@ -208,7 +208,16 @@ export class LiveEditor {
       saveFile: () => this._versions(async (v) => {
         await this._untilIdle();
         return v.save();
-      })
+      }),
+      checkpoint: () => this._versions((v) => v.checkpoint()),
+      versionFile: () => this._versions((v) => v.file(params.id)),
+      beginAlternative: () => this._versions((v) => v.begin(String(params.name || '').slice(0, 100))),
+      adoptAlternative: () => this._versions(async (v) => {
+        await this._untilIdle();
+        return v.adopt(params.name, 'agent');
+      }),
+      finishAlternative: () => this._versions((v) => v.finish(params.name)),
+      putAwayAlternative: () => this._versions((v) => v.putAway(params.name))
     };
     const run = async () => {
       if (!has(METHODS, method)) throw new LiveError('unknown-method', `unknown method ${method}`);
