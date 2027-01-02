@@ -428,7 +428,7 @@ try {
   });
 
   await step('pulling a reporter out of an argument leaves a slot to type in', async () => {
-    const live = connect(env.AGENTWARP_LIVE_FILE);
+    const live = connect(env.AGENTWARP_LIVE_FILE).call;
     const snapshot = await live('snapshot', {sprite});
     const block = {next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false};
     // Without slots, as AgentWarp 0.4.0 wrote it.
