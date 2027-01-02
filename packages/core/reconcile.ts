@@ -370,7 +370,7 @@ interface RCtx {
     /** proccode -> ids/names/defaults from EDITED defs. */
     defs: Map<string, { argIds: string[]; argNames: string[]; argDefaults: string[]; warp: boolean }>;
     /** proccode -> base def info (fallback for calls to deleted defs). */
-    baseDefs: Map<string, { argIds: string[]; argNames: string[] }>;
+    baseDefs: Map<string, { argIds: string[]; argNames: string[]; warp: boolean }>;
     usedIds: Set<string>;
     out: Record<string, any>;
     outComments: Record<string, any>;
@@ -535,10 +535,10 @@ function shadowTagFor(ownerOpcode: string, inputName: string, litType?: number):
     return 10;
 }
 
-function shadowDefaultFor(ownerOpcode: string, inputName: string): string | number {
+function shadowDefaultFor(ownerOpcode: string, inputName: string): string {
     const spec = getBlockSpec(ownerOpcode);
     const ispec = spec?.inputs.find((i) => i.name === inputName);
-    return ispec?.default ?? '';
+    return String(ispec?.default ?? '');
 }
 
 function menuFieldName(menuOpcode: string, inputName: string, ownerOpcode: string): string {
@@ -1076,7 +1076,7 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
     if (!def) {
         const bd = ctx.baseDefs.get(proccode);
         if (bd) {
-            def = { argIds: [...bd.argIds], argNames: [...bd.argNames], argDefaults: [], warp: false };
+            def = { argIds: [...bd.argIds], argNames: [...bd.argNames], argDefaults: [], warp: bd.warp };
         } else {
             rdiag(ctx, `procedure call "${proccode}" doesn't match a definition`, eNode.loc);
             def = { argIds: [], argNames: [], argDefaults: [], warp: false };
@@ -1097,7 +1097,7 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
             children: [],
             proccode,
             argumentids: JSON.stringify(def.argIds),
-            warp: 'false',
+            warp: def.warp ? 'true' : 'false',
             ...(baseObj?.mutation?.return === undefined ? {} : { return: baseObj.mutation.return }),
         },
     };
@@ -1115,7 +1115,8 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
         if (einput.kind === 'stack') continue;
         if (einput.kind === 'literal') {
             const lit = einput.value;
-            entry.inputs[argId] = [1, [typeof lit === 'number' ? 4 : 10, lit]];
+            // Any text can be typed over a number in a %s slot.
+            entry.inputs[argId] = [1, types[ai] === 'n' ? [4, lit] : [10, String(lit)]];
             continue;
         }
         if (einput.kind === 'menu') {
@@ -1373,7 +1374,7 @@ export function reconcileTarget(
     // Base defs fallback (calls to deleted defs).
     for (const [bid] of Object.entries<any>(baseBlocks)) {
         const info = baseDefInfo(baseBlocks, bid);
-        if (info && !ctx.baseDefs.has(info.proccode)) ctx.baseDefs.set(info.proccode, { argIds: info.argIds, argNames: info.argNames });
+        if (info && !ctx.baseDefs.has(info.proccode)) ctx.baseDefs.set(info.proccode, { argIds: info.argIds, argNames: info.argNames, warp: info.warp });
     }
 
     // Duplicate anchors: first wins, rest treated as new.
@@ -1390,10 +1391,13 @@ export function reconcileTarget(
     }
 
     // Pre-assign definition arg ids from edited defs (anchor-matched reuse base ids).
-    for (const { script } of matched) {
+    for (const { script, baseId } of matched) {
         if (script.kind !== 'stack' || !script.top || script.top.opcode !== 'procedures_definition' || !script.top.proc) continue;
         const proc = script.top.proc;
         if (ctx.defs.has(proc.proccode)) {
+            // People can have two by copying one. The first counts, and the other may stay as it is.
+            const base = baseId ? baseScriptsById.get(baseId) : undefined;
+            if (base && irScriptEqual(script, base)) continue;
             rdiag(ctx, `duplicate procedure definition "${proc.proccode}"`, script.top.loc);
             continue;
         }

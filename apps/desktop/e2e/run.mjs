@@ -365,7 +365,7 @@ try {
     const before = await drawn();
     assert.deepEqual([before.halfDrawn, before.strays], [0, 0]);
     const caller = (await read(sprite)).find((s) => s.code.includes('call('));
-    assert.match(caller.code, /1, 2, undefined, 4, 5\)/);
+    assert.match(caller.code, /"1", "2", undefined, "4", "5"\)/);
     await sleep(1500);
     screenshot('custom-block');
 

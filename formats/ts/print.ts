@@ -209,7 +209,8 @@ export function printBlockExpr(b: Block, scope: ProcScope, indent = ''): string 
         const orig = b.fields?.VALUE?.value ?? '';
         const param = [...scope.paramToArg.entries()].find(([, o]) => o === orig)?.[0];
         if (param) return param;
-        return q(orig);
+        // Left outside its custom block. Still a block, not the text of its name.
+        return printGeneric(b, true, scope, indent);
     }
     if (HOLDER_OPCODES.has(b.opcode)) {
         const v = holderScalar(b);
