@@ -396,7 +396,7 @@ try {
     assert.match(shifted.text, /passes 4 argument/);
 
     // Past the checks on the text: the editor itself has to refuse.
-    const live = connect(env.AGENTWARP_LIVE_FILE);
+    const live = connect(env.AGENTWARP_LIVE_FILE).call;
     const snapshot = await live('snapshot', {sprite});
     const block = {next: null, parent: null, fields: {}, shadow: false, topLevel: true, x: 0, y: 0};
     const bad = {top: 'e2eBad', comments: {}, blocks: {e2eBad: {...block, opcode: 'control_wait_until', inputs: {CONDITION: [1, [10, '50']]}}}};
