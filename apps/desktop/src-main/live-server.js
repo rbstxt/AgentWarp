@@ -15,7 +15,7 @@ const settings = require('./settings');
 
 const MAX_BODY = 32 * 1024 * 1024;
 const CALL_TIMEOUT = 30000;
-const METHODS = new Set(['state', 'snapshot', 'costume', 'apply', 'writeCostume', 'createVariable', 'undo', 'control', 'stageImage', 'addBitmap', 'addSound', 'createSprite', 'inspect', 'play',
+const METHODS = new Set(['state', 'snapshot', 'costume', 'apply', 'writeCostume', 'createVariable', 'undo', 'control', 'stageImage', 'addBitmap', 'stageAsset', 'editAssets', 'createSprite', 'inspect', 'play',
   'arrange', 'monitors', 'setMonitors', 'settings', 'setSettings', 'extensions', 'loadExtension', 'debug']);
 
 const discoveryFile = () => process.env.AGENTWARP_LIVE_FILE || path.join(os.homedir(), '.config', 'agentwarp', 'live.json');

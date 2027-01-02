@@ -139,6 +139,31 @@ export function viewOf(snapshot: Snapshot): View {
     return view;
 }
 
+/**
+ * Scripts that pick a costume, backdrop or sound in a way that does not show its name: by number, the
+ * next one, or a name they put together. Gives the sprite and the first block of each.
+ */
+export function picksUnnamed(views: View[], kind: 'costume' | 'backdrop' | 'sound'): Array<{ view: View; top: string }> {
+    const input = { costume: 'COSTUME', backdrop: 'BACKDROP', sound: 'SOUND_MENU' }[kind];
+    const next = { costume: 'looks_nextcostume', backdrop: 'looks_nextbackdrop', sound: '' }[kind];
+    const found = new Map<string, { view: View; top: string }>();
+    for (const view of views) {
+        const blocks: Record<string, any> = view.snapshot.target.blocks;
+        for (const [id, b] of Object.entries(blocks)) {
+            if (Array.isArray(b)) continue;
+            const slot = b.inputs?.[input];
+            const menu = slot && blocks[slot[1]];
+            const unnamed = b.opcode === next || (slot && !menu?.fields?.[input])
+                || (kind === 'backdrop' && /^(next|previous|random) backdrop$/.test(b.fields?.BACKDROP?.[0] ?? ''));
+            if (!unnamed) continue;
+            let top = id;
+            for (const seen = new Set<string>(); blocks[top]?.parent && !seen.has(top); top = blocks[top].parent) seen.add(top);
+            found.set(`${view.snapshot.target.id} ${top}`, { view, top });
+        }
+    }
+    return [...found.values()];
+}
+
 /** Everything in the project that has a name, used or not. */
 export function thingsOf(views: View[]): Thing[] {
     const things = new Map<string, Thing>();

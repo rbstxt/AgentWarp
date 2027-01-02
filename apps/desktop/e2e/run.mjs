@@ -459,15 +459,82 @@ try {
     assert.ok(now.targets.some((t) => t.name === 'Button'));
     await until('the scripts of the first sprite', async () => (await canvasText()).includes('by hand'));
     assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
-    const added = await mcp.tool('add_sound', {sprite: 'Button', file: sound});
-    assert.match(added.text, /beep \(0\.1 s\)/);
+    const added = await mcp.tool('edit_assets', {sprite: 'Button', kind: 'sound', add: [{file: sound}]});
+    assert.match(added.text, /"beep" \(0\.1 s\)/);
     const costume = await mcp.tool('write_costume', {sprite: 'Button', costume: 'second', file: image});
     assert.match(costume.text, /80 x 60/);
     const broken = path.join(temporary, 'broken.wav');
     fs.writeFileSync(broken, 'RIFF0000WAVEnothing');
-    const refused = await mcp.tool('add_sound', {sprite: 'Button', file: broken});
+    const refused = await mcp.tool('edit_assets', {sprite: 'Button', kind: 'sound', add: [{file: broken}]});
     assert.equal(refused.ok, false, refused.text);
     return `${added.text} / ${costume.text}`;
+  });
+
+  await step('many costumes and sounds at once: add a folder, rename with the blocks that use them, delete, undo', async () => {
+    const folder = path.join(temporary, 'frames');
+    fs.mkdirSync(folder);
+    for (const [i, color] of ['#ff0000', '#00ff00', '#0000ff'].entries()) execFileSync('convert', ['-size', '40x40', `xc:${color}`, path.join(folder, `f${i + 9}.png`)]);
+    fs.copyFileSync(path.join(temporary, 'beep.wav'), path.join(folder, 'tick.wav'));
+    fs.writeFileSync(path.join(folder, 'dot.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"><circle cx="15" cy="15" r="15" fill="#ffcc00"/></svg>');
+    const assets = async () => {
+      const t = (await state()).targets.find((x) => x.name === sprite);
+      return {costumes: t.costumes.map((c) => c.name), revs: t.costumes.map((c) => c.rev), costume: t.costume, sounds: t.sounds};
+    };
+    const edit = async (args) => {
+      const result = await mcp.tool('edit_assets', {sprite, ...args});
+      assert.ok(result.ok, result.text);
+      return result.text;
+    };
+    const before = await assets();
+    await edit({kind: 'costume', add: [{file: folder}]});
+    await edit({kind: 'sound', add: [{file: folder}]});
+    const added = await assets();
+    assert.deepEqual(added.costumes, [...before.costumes, 'dot', 'f9', 'f10', 'f11'], 'in counting order');
+    assert.equal(added.costume, before.costume, 'the stage shows the same');
+    assert.ok((await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenKeyPressed("m", () => {\n  switchCostumeTo("f10");\n  startSound("tick");\n});'}]})).ok);
+    await until('the new blocks', async () => /f10[^]*tick/.test(await canvasText()));
+    const place = await canvasPlace();
+
+    const seen = async (costume) => {
+      const result = await mcp.tool('play', {start: true, watch: [`${sprite}.costume`], steps: [{key: 'm'}, {until: `${sprite}.costume = ${costume}`}]});
+      assert.equal(timeline(result).at(-1)[`${sprite}.costume`], costume);
+      assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+    };
+    await seen('f10');
+    const renamed = await edit({kind: 'costume', rename: [{name: 'f*', to: 'frame {nn}'}]});
+    await edit({kind: 'sound', rename: [{name: 'tick', to: 'tock'}]});
+    await until('the new names in the workspace', async () => /frame 02[^]*tock/.test(await canvasText()));
+    assert.doesNotMatch(await canvasText(), /f10|tick/);
+    assert.equal(await canvasPlace(), place, 'the workspace did not scroll');
+    // The menus grew with their names, and so did the blocks around them.
+    const fits = await page.evaluate(() => [...document.querySelectorAll('.blocklyWorkspace .blocklyBlockCanvas .blocklyDropdownText')]
+      .filter((t) => /frame.02|tock/.test(t.textContent))
+      .map((t) => [t.getBoundingClientRect().width, t.closest('.blocklyDraggable').querySelector('.blocklyPath').getBoundingClientRect().width]));
+    assert.equal(fits.length, 2, JSON.stringify(fits));
+    for (const [text, block] of fits) assert.ok(text > 0 && text < block, JSON.stringify(fits));
+    await seen('frame 02');
+    await sleep(1500);
+    screenshot('5-renamed');
+
+    const refused = await mcp.tool('edit_assets', {sprite, kind: 'costume', delete: ['frame *']});
+    assert.equal(refused.ok, false, refused.text);
+    assert.match(refused.text, /"frame 02"/);
+    await edit({kind: 'costume', delete: ['frame 01', 'frame 03', 'dot']});
+    assert.deepEqual((await assets()).costumes, [...before.costumes, 'frame 02']);
+    assert.equal((await assets()).costume, 'frame 02');
+    await seen('frame 02');
+    await edit({kind: 'sound', delete: ['tock'], used: 'delete'});
+
+    // Sounds, costumes, names: back the way they came.
+    for (let i = 0; i < 2; i++) assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.deepEqual((await assets()).costumes, [...before.costumes, 'dot', 'frame 01', 'frame 02', 'frame 03']);
+    for (let i = 0; i < 2; i++) assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.deepEqual({...(await assets()), costume: ''}, {...added, costume: ''});
+    await until('the old names', async () => /f10[^]*tick/.test(await canvasText()));
+    await seen('f10');
+    for (let i = 0; i < 3; i++) assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.deepEqual({...(await assets()), costume: ''}, {...before, costume: ''});
+    return renamed.split('\n')[0];
   });
 
   await step('agents play the project: keys, clicks, a drag, conditions, screenshots', async () => {
