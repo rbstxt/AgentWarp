@@ -19,7 +19,8 @@ const SCALE = 2 / (window.devicePixelRatio || 1);
 /** Real time for one call. The agent gives up soon after. */
 const LIMIT = 30000;
 
-const canvas = document.createElement('canvas');
+// On the page, because where a click lands is worked out from the size it has there.
+const canvas = document.body.appendChild(document.createElement('canvas'));
 const renderer = new Renderer(canvas);
 const storage = new ScratchStorage();
 const vm = new VM();
@@ -42,6 +43,8 @@ Object.assign(vm.securityManager, {
 
 const fit = () => {
   const {stageWidth, stageHeight} = vm.runtime;
+  canvas.style.width = `${stageWidth}px`;
+  canvas.style.height = `${stageHeight}px`;
   renderer.resize(stageWidth * SCALE, stageHeight * SCALE);
 };
 vm.on('STAGE_SIZE_CHANGED', fit);

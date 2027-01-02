@@ -13,7 +13,9 @@ const [executable, resources] = process.argv.slice(2).map((p) => path.resolve(p)
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'agentwarp-smoke-'));
 const env = {AGENTWARP_USER_DATA: path.join(temporary, 'profile'), AGENTWARP_LIVE_FILE: path.join(temporary, 'live.json'), AGENTWARP_T3_ORIGIN: 'http://127.0.0.1:9'};
 
-const app = spawn(executable, [], {env: {...process.env, ...env}, stdio: 'inherit'});
+// The Linux machines of the CI have no GPU, and Chromium does not use its software one by itself.
+const software = process.platform === 'linux' ? ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] : [];
+const app = spawn(executable, software, {env: {...process.env, ...env}, stdio: 'inherit'});
 let exited = false;
 app.on('exit', () => { exited = true; });
 const mcp = startMcp({

@@ -95,7 +95,7 @@ const typeInT3 = (text) => app.evaluate(({webContents, session}, value) => {
   view.focus();
   return view.insertText(value);
 }, text);
-const t3Visible = () => app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].contentView.children.some((v) => v.webContents && v.webContents !== BrowserWindow.getAllWindows()[0].webContents && v.getVisible()));
+const t3Visible = () => app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).contentView.children.some((v) => v.webContents && v.webContents !== BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).webContents && v.getVisible()));
 const state = async () => {
   const result = await mcp.tool('get_state');
   assert.ok(result.ok, result.text);
@@ -112,7 +112,7 @@ const read = async (sprite) => parseScripts((await mcp.tool('read_scripts', {spr
 
 try {
   await app.evaluate(({BrowserWindow, dialog}) => {
-    BrowserWindow.getAllWindows()[0].setBounds({x: 0, y: 0, width: 1440, height: 900});
+    BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setBounds({x: 0, y: 0, width: 1440, height: 900});
     // Native dialogs cannot be clicked from here: answer with the first button.
     globalThis.dialogs = [];
     dialog.showMessageBox = async (window, options) => {
@@ -181,7 +181,7 @@ try {
 
   await step('the T3 view moves together with the window while it is resized', async () => {
     const gaps = await app.evaluate(async ({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       const view = window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents && v.getVisible());
       const gap = () => {
         const [width, height] = window.getContentSize();
@@ -206,7 +206,7 @@ try {
     assert.deepEqual([...new Set(gaps)], [gaps[0]]);
     const host = await box('[data-agentwarp-host]');
     const bounds = await app.evaluate(({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents && v.getVisible()).getBounds();
     });
     for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(host[key] - bounds[key]) <= 1, JSON.stringify({host, bounds}));
@@ -661,10 +661,10 @@ try {
   });
 
   await step('play works while the window is out of sight', async () => {
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].hide());
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).hide());
     await sleep(500);
     const seen = timeline(await mcp.tool('play', {where: 'editor', start: true, watch: ['jumps'], steps: [{key: 'space'}, {until: 'jumps = 1'}, {screenshot: true}]}));
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].show());
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).show());
     assert.equal(seen.at(-1).jumps, 1);
     assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
   });
@@ -822,7 +822,7 @@ try {
     const normal = await box('[data-agentwarp-host]');
     await page.click('[data-agentwarp-expand]');
     const viewBounds = () => app.evaluate(({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents)?.getBounds();
     });
     await until('the large view', async () => (await viewBounds()).width > 1200);
@@ -840,9 +840,9 @@ try {
     await page.keyboard.press('Escape');
     await page.mouse.click(700, 10);
     await until('T3 to come back', t3Visible);
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(1300, 800));
     await until('the smaller view', async () => Math.abs((await viewBounds()).width - (large.width - (window[0] - 1300))) <= 1);
-    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), window);
+    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(width, height), window);
     await until('the old size', async () => Math.abs((await viewBounds()).width - large.width) <= 1);
     await page.click('[data-agentwarp-expand]');
     await until('the normal view', async () => Math.abs((await viewBounds()).width - normal.width) <= 1);
@@ -863,7 +863,7 @@ try {
 
   await step('the T3 Code tab next to Sounds puts T3 in place of the code area, next to the stage and the sprites', async () => {
     const viewBounds = () => app.evaluate(({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents)?.getBounds();
     });
     const near = (a, b) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(a[key] - b[key]) <= 1);
@@ -915,9 +915,9 @@ try {
 
     // It moves with the window. (Resizing the window may scroll the workspace, with or without T3.)
     const window = await page.evaluate(() => [innerWidth, innerHeight]);
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(1300, 800));
     await until('the smaller view', async () => Math.abs((await viewBounds()).width - (area.width - (window[0] - 1300))) <= 1);
-    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), window);
+    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(width, height), window);
     await until('the old size', async () => near(await viewBounds(), area));
 
     // The costumes tab, the code tab and the tab under the stage each take it away again.
@@ -941,7 +941,7 @@ try {
 
   await step('T3 takes the place of the block palette, and its border can be dragged', async () => {
     const viewBounds = () => app.evaluate(({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents)?.getBounds();
     });
     const near = (a, b, by = 1) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(a[key] - b[key]) <= by);
@@ -978,7 +978,7 @@ try {
 
     // The real pointer, which passes over the native view when T3 gets narrower.
     const pointer = (...args) => execFileSync('xdotool', args.map(String));
-    const origin = await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].getContentBounds());
+    const origin = await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).getContentBounds());
     const widths = [];
     const drag = async (to) => {
       const divider = await box('[data-agentwarp-divider]');
@@ -1011,10 +1011,10 @@ try {
 
     // It keeps its width when the window is resized.
     const window = await page.evaluate(() => [innerWidth, innerHeight]);
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(1300, 800));
     await until('the lower view', async () => (await page.evaluate(() => innerHeight)) === 800 && await atHost());
     assert.equal((await box(LEFT)).width, 380);
-    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), window);
+    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(width, height), window);
     await until('the old size', async () => (await page.evaluate(() => innerHeight)) === window[1] && await atHost());
 
     // A block can be moved next to T3, and is deleted where the palette would delete it.

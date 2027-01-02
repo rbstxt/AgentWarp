@@ -72,6 +72,10 @@ class Tester {
         clearTimeout(timer);
         reject(new Error('it was closed'));
       });
+      ipc.once('agentwarp-test-failed', (event, message) => {
+        clearTimeout(timer);
+        reject(new Error(message));
+      });
       ipc.once('agentwarp-test-ready', () => {
         clearTimeout(timer);
         resolve();
