@@ -778,8 +778,12 @@ export class LiveEditor {
       const old = costume.skinId;
       costume.skinId = renderer.createSVGSkin(svg, center);
       costume.size = renderer.getSkinSize(costume.skinId);
-      const actual = renderer.getSkinRotationCenter(costume.skinId);
-      center = [actual[0], actual[1]];
+      // The renderer only works out the middle of the image. Asked for a center of ours, it would say that too, and
+      // the project would be saved, and tested, with another center than the one on the screen.
+      if (!center) {
+        const middle = renderer.getSkinRotationCenter(costume.skinId);
+        center = [middle[0], middle[1]];
+      }
       for (const c of target.sprite.clones) c.updateAllDrawableProperties();
       if (typeof old === 'number') renderer.destroySkin(old);
     }

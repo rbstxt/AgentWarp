@@ -711,6 +711,42 @@ try {
     return list.split('\n')[1];
   });
 
+  await step('a costume with a center of its own is in the same place on the stage, in the background and in the project', async () => {
+    const svg = (color) => `<svg xmlns="http://www.w3.org/2000/svg" width="300" height="100" viewBox="0 0 300 100"><path d="M0 0h300v100h-300z" fill="none"/><rect x="200" y="20" width="60" height="60" fill="${color}"/></svg>`;
+    const use = async (name, args) => {
+      const result = await mcp.tool(name, args);
+      assert.ok(result.ok, result.text);
+      return result;
+    };
+    const center = async () => {
+      const {rev, rotationCenterX, rotationCenterY} = JSON.parse((await use('read_costume', {sprite: 'Button', costume: 'off center'})).text.split('\n}')[0] + '}');
+      return {rev, at: [rotationCenterX, rotationCenterY]};
+    };
+    await use('write_costume', {sprite: 'Button', costume: 'off center', svg: svg('red'), centerX: 230, centerY: 50});
+    const first = await center();
+    assert.deepEqual(first.at, [230, 50]);
+    await use('write_costume', {sprite: 'Button', costume: 'off center', rev: first.rev, svg: svg('green')});
+    const second = await center();
+    assert.deepEqual(second.at, [230, 50], 'unchanged if none is given');
+    await use('write_costume', {sprite: 'Button', costume: 'off center', rev: second.rev, svg: svg('blue'), centerX: 20, centerY: 50});
+    assert.deepEqual((await center()).at, [20, 50]);
+
+    await use('edit_scripts', {sprite: 'Button', edits: [{code: 'whenKeyPressed("c", () => {\n  switchCostumeTo("off center");\n  goToXY(0, 0);\n});'}]});
+    const places = [];
+    for (const where of ['test', 'editor']) {
+      const played = await use('play', {where, start: true, steps: [{key: 'c'}, {wait: 300}, {screenshot: true}]});
+      const file = path.join(output, `center-${where}.png`);
+      fs.writeFileSync(file, Buffer.from(played.content.find((c) => c.type === 'image').data, 'base64'));
+      // The middle of everything blue, in stage pixels.
+      const box = execFileSync('convert', [file, '-resize', '480x360!', '-fuzz', '25%', '-fill', 'black', '+opaque', '#0000ff', '-trim', '-format', '%X %Y %w %h', 'info:']).toString().trim().split(' ').map(Number);
+      places.push(box[0] + box[2] / 2 - 240);
+    }
+    assert.ok(Math.abs(places[0] - places[1]) <= 2 && Math.abs(places[0] - 210) <= 3, `background ${places[0]}, stage ${places[1]}, expected 210`);
+    assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+    for (let i = 0; i < 4; i++) assert.ok((await mcp.tool('undo_edit')).ok);
+    return `X ${places.join(' and ')}`;
+  });
+
   await step('paused, the project stands still and can still be looked at', async () => {
     timeline(await mcp.tool('play', {where: 'editor', steps: [{keyDown: 'right'}, {wait: 100}, {pause: true}]}));
     const one = json(await mcp.tool('inspect', {names: ['Button.x', 'timer']}));
