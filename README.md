@@ -30,6 +30,8 @@ AgentWarp Desktop は、TurboWarp のエディタの中で [T3 Code](https://git
   公式ギャラリー以外の拡張機能は、TurboWarp の確認画面で許可したときだけ読み込まれます。
 - **作品全体を見渡します**：変数・メッセージ・自作ブロックなどを使っている場所を、全スプライトからまとめて検索できます。
   編集のたびに作品全体を確認し、受け取る相手のいないメッセージや、どこからも呼ばれないブロックができたらエージェントに知らせます。
+- **ほかの作品も参考にできます**：「前に作ったあの作品の揺れをここに」と頼むと、開いていない `.sb3` を読んで、スクリプトや
+  コスチュームを取り込みます。2つの作品の違いも、スクリプト単位で比べられます。元のファイルは変わりません。
 - **コード欄の場所でも使えます**：「コード / コスチューム / 音」の並びの「T3 Code」タブを選ぶと、ステージとスプライトを残したまま、
   コード欄の場所に T3 が入ります。
 - **ブロックパレットの場所でも使えます**：カテゴリー一覧の下の「T3 Code」を押すと、左のブロックパレットが T3 に替わります。
@@ -135,6 +137,9 @@ AgentWarp Desktop is TurboWarp's editor with [T3 Code](https://github.com/pingdo
 - **They see the whole project.** One search shows where a variable, message, custom block or other name is used in
   all sprites. After every edit the project is checked, and the agent hears about messages nobody receives or blocks
   nobody calls because of it.
+- **They learn from your other projects.** Ask for "the shake from that earlier project" and the agent reads the `.sb3`
+  without opening it, and brings over scripts and costumes. It can also compare two projects script by script. The
+  other file never changes.
 - **T3 fits where the code is, too.** The "T3 Code" tab next to Code, Costumes and Sounds puts T3 in place of the
   code area, with the stage and the sprites still next to it.
 - **Or where the block palette is.** "T3 Code" below the block categories swaps the palette for T3. Drag the border to

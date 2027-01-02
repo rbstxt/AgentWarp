@@ -492,6 +492,21 @@ try {
     return `${added.text} / ${costume.text}`;
   });
 
+  await step('an image comes from another project, which is not opened, with its center', async () => {
+    const project = path.resolve(root, '../../eval/fixtures/lightcube-134430880.sb3');
+    const before = await state();
+    const outline = await mcp.tool('read_scripts', {project, sprite: 'Dev Intro'});
+    assert.ok(outline.ok, outline.text);
+    const source = JSON.parse((await mcp.tool('read_costume', {project, sprite: 'Dev Intro', costume: 'nicopaint-1'})).text.split('\n}')[0] + '}');
+    const copied = await mcp.tool('edit_assets', {sprite: 'Button', kind: 'costume', add: [{project, from: 'Dev Intro', copy: 'nicopaint-1', to: 'borrowed'}]});
+    assert.ok(copied.ok, copied.text);
+    const mine = JSON.parse((await mcp.tool('read_costume', {sprite: 'Button', costume: 'borrowed'})).text.split('\n}')[0] + '}');
+    assert.deepEqual([mine.rotationCenterX, mine.rotationCenterY], [source.rotationCenterX, source.rotationCenterY]);
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.equal((await state()).title, before.title);
+    return copied.text.split('\n').pop();
+  });
+
   await step('many costumes and sounds at once: add a folder, rename with the blocks that use them, delete, undo', async () => {
     const folder = path.join(temporary, 'frames');
     fs.mkdirSync(folder);

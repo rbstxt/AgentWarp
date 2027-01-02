@@ -5,6 +5,8 @@ import { makeId } from '../core/ids.ts';
 import { LiveError, type Call } from './connection.ts';
 import type { BlockSpec } from '../core/catalog/index.ts';
 import { EditError, placeComment, planEdits, readBlock, readComments, readScripts, readStatements, tidyPlaces, type CommentText, type EditRequest, type ScriptText, type Snapshot } from './project-text.ts';
+import { compareProjects } from './compare.ts';
+import { assetOf, openProjectFile, type ProjectFile } from './sb3-file.ts';
 import { changedLines, replaceText, type Replacement } from './text-edit.ts';
 import { looseEnds, picksUnnamed, thingsOf, viewOf, type Kind, type Use, type View } from './uses.ts';
 
@@ -26,6 +28,7 @@ const string = (description: string) => ({ type: 'string', description });
 const number = (description: string) => ({ type: 'number', description });
 const object = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const readOnly = { readOnlyHint: true, openWorldHint: false };
+const PROJECT = string('Absolute path of an .sb3 file to read instead of the open project. It is not opened or changed');
 const SPRITE = string('Sprite name, or "Stage". Default: the sprite the user is editing');
 
 const image = (dataUrl: string): Content => {
@@ -104,8 +107,10 @@ function pickAssets(all: Asset[], pattern: unknown, where: string): Array<Asset 
 }
 
 const place = (box: ScriptText['box']): string => `at ${box.x},${box.y} size ${box.width}x${box.height}`;
-const show = (s: ScriptText): string => `--- script ${s.id} rev ${s.rev} (${s.blocks} blocks) ${place(s.box)}\n${s.code}`;
-const showComment = (c: CommentText): string => `--- comment ${c.id} rev ${c.rev} ${place(c.box)}${c.minimized ? ' minimized' : ''}\n${c.text}`;
+/** Scripts in files have no rev, as they cannot be edited. */
+const revOf = ({ rev }: { rev: string }): string => (rev === '-' ? '' : ` rev ${rev}`);
+const show = (s: ScriptText): string => `--- script ${s.id}${revOf(s)} (${s.blocks} blocks) ${place(s.box)}\n${s.code}`;
+const showComment = (c: CommentText): string => `--- comment ${c.id}${revOf(c)} ${place(c.box)}${c.minimized ? ' minimized' : ''}\n${c.text}`;
 
 /** How to write a block of an extension in a script. */
 function usage(spec: BlockSpec): string {
@@ -266,10 +271,17 @@ export function createTools(call: Call): Tool[] {
     };
 
     /** Every other sprite of the project, and the Stage. */
-    const loadOthers = async ({ stage, others }: Snapshot): Promise<Snapshot[]> => {
+    const loadOthers = async ({ stage, others }: Snapshot, from: Call = call): Promise<Snapshot[]> => {
         const out: Snapshot[] = [];
-        for (const t of [...(stage ? [stage] : []), ...others]) out.push(await call('snapshot', { targetId: t.id }));
+        for (const t of [...(stage ? [stage] : []), ...others]) out.push(await from('snapshot', { targetId: t.id }));
         return out;
+    };
+
+    /** All sprites of the open project, or of one in a file. */
+    const loadAll = async (project?: string): Promise<Snapshot[]> => {
+        const from = project === undefined ? call : (await openProjectFile(project)).call;
+        const first: Snapshot = await from('snapshot', {});
+        return [first, ...await loadOthers(first, from)].sort((a, b) => Number(b.target.isStage) - Number(a.target.isStage));
     };
 
     /** What an edit left unconnected anywhere in the project, that was not so before it. */
@@ -295,10 +307,18 @@ export function createTools(call: Call): Tool[] {
     return [
         {
             name: 'get_state',
-            description: 'What is open in the AgentWarp editor right now: project, sprites and their costumes, the sprite and block the user has selected (with its code), whether the project is running, and the timer; the file it was opened from, and whether there are unsaved changes. Start here. "This block" or "here" in a request usually means the selection.',
-            inputSchema: object({}),
+            description: 'What is open in the AgentWarp editor right now: project, sprites and their costumes, the sprite and block the user has selected (with its code), whether the project is running, and the timer; the file it was opened from, and whether there are unsaved changes. Start here. "This block" or "here" in a request usually means the selection. With project: what is in that file.',
+            inputSchema: object({ project: PROJECT }),
             annotations: readOnly,
-            async run() {
+            async run({ project } = {} as any) {
+                if (project !== undefined) {
+                    const { title, file, targets, extensions } = await (await openProjectFile(project)).call('state');
+                    const names = (list: string[]) => `${list.length}${list.length ? `: ${list.slice(0, 60).join(', ')}${list.length > 60 ? ', …' : ''}` : ''}`;
+                    return text([
+                        `${title} (${file})`, ...(extensions.length ? [`extensions: ${extensions.join(', ')}`] : []),
+                        ...targets.flatMap((t: any) => [`${t.isStage ? 'Stage' : `sprite ${JSON.stringify(t.name)}`}: ${t.scripts} scripts`, `  costumes ${names(t.costumes)}`, `  sounds ${names(t.sounds)}`]),
+                    ].join('\n'));
+                }
                 const { session: _, selection, ...state } = await call('state');
                 let selected = null;
                 if (selection) {
@@ -315,16 +335,24 @@ export function createTools(call: Call): Tool[] {
         },
         {
             name: 'read_scripts',
-            description: 'Read the scripts of a sprite as text (one TypeScript-like statement per script), each with the id and rev needed to edit it and its place in the code area; also the comments that stand on their own. Large sprites give an outline; then pass the ids you need in `scripts`, or `find`.',
+            description: 'Read the scripts of a sprite as text (one TypeScript-like statement per script), each with the id and rev needed to edit it and its place in the code area; also the comments that stand on their own. Large sprites give an outline; then pass the ids you need in `scripts`, or `find`. Works on other projects too: when the user names one of their other works, read how it is done there instead of guessing.',
             inputSchema: object({
+                project: PROJECT,
                 sprite: SPRITE,
                 scripts: { type: 'array', items: { type: 'string' }, description: 'Only these script ids' },
                 find: string('Only scripts whose code contains this text'),
             }),
             annotations: readOnly,
-            async run({ sprite, scripts: ids, find }) {
-                const { snapshot, scripts } = await load(sprite);
-                remember(snapshot, scripts);
+            async run({ project, sprite, scripts: ids, find }) {
+                let snapshot: Snapshot;
+                let scripts: ScriptText[];
+                if (project === undefined) {
+                    ({ snapshot, scripts } = await load(sprite));
+                    remember(snapshot, scripts);
+                } else {
+                    snapshot = await (await openProjectFile(project)).call('snapshot', sprite === undefined ? {} : { sprite });
+                    scripts = readScripts(snapshot);
+                }
                 const wanted = scripts.filter((s) => (!ids || ids.includes(s.id)) && (!find || s.code.includes(find)));
                 const names = (t: any) => ({ variables: Object.values<any>(t.variables).map((v) => v[0]), lists: Object.values<any>(t.lists).map((v) => v[0]) });
                 const head = [
@@ -339,24 +367,31 @@ export function createTools(call: Call): Tool[] {
                 const full = [...wanted.map(show), ...comments.map(showComment)].join('\n\n');
                 if (full.length <= MAX_TEXT || ids) return text([...head, '', full].join('\n'));
                 return text([...head, 'Too long to show in full. Outline (read the ones you need with `scripts`):', '',
-                    ...wanted.map((s) => `${s.id} rev ${s.rev} (${s.blocks} blocks) ${place(s.box)} ${firstLine(s.code).slice(0, 140)}`),
-                    ...comments.map((c) => `comment ${c.id} rev ${c.rev} ${place(c.box)} ${c.text.split('\n')[0].slice(0, 140)}`)].join('\n'));
+                    ...wanted.map((s) => `${s.id}${revOf(s)} (${s.blocks} blocks) ${place(s.box)} ${firstLine(s.code).slice(0, 140)}`),
+                    ...comments.map((c) => `comment ${c.id}${revOf(c)} ${place(c.box)} ${c.text.split('\n')[0].slice(0, 140)}`)].join('\n'));
             },
         },
         {
             name: 'search_project',
             description: 'Find where something is used in all sprites at once: which scripts set or read a variable or list, send or receive a message, define or call a custom block, use a costume, sound or sprite; or which code contains a text. Use it before you rename, change or delete something, and to find your way in a big project. Gives script ids for read_scripts. Names a script puts together while it runs are not found.',
             inputSchema: object({
+                project: PROJECT,
                 find: string('The name, or part of it; or any text in the code or comments'),
                 kind: { type: 'string', enum: ['variable', 'list', 'message', 'block', 'costume', 'backdrop', 'sound', 'sprite', 'text'], description: 'Only this kind of thing, or text for the code. Default: names, and the code if no name is exactly this' },
             }, ['find']),
             annotations: readOnly,
-            async run({ find, kind }: { find: string; kind?: Kind | 'text' }) {
+            async run({ project, find, kind }: { project?: string; find: string; kind?: Kind | 'text' }) {
                 if (typeof find !== 'string' || !find.trim()) throw new LiveError('bad-search', 'Give a name or text to find.');
-                const first: Snapshot = await call('snapshot', {});
-                const views = [first, ...await loadOthers(first)].map(viewOf);
-                views.sort((a, b) => Number(b.snapshot.target.isStage) - Number(a.snapshot.target.isStage));
-                return text(search(views, find.trim(), kind));
+                return text(search((await loadAll(project)).map(viewOf), find.trim(), kind));
+            },
+        },
+        {
+            name: 'compare_projects',
+            description: 'What is different between an .sb3 file and the open project, or between two files: sprites, scripts line by line, costumes, sounds and variables. For an older copy, a remix, or a copy that came back from somebody else.',
+            inputSchema: object({ project: string('Absolute path of the .sb3 file that counts as before'), with: string('Absolute path of the .sb3 file that counts as after. Default: the open project') }, ['project']),
+            annotations: readOnly,
+            async run({ project, with: other }) {
+                return text(compareProjects(await loadAll(String(project)), await loadAll(other)));
             },
         },
         {
@@ -559,10 +594,11 @@ export function createTools(call: Call): Tool[] {
         {
             name: 'read_costume',
             description: 'Read a costume or backdrop: SVG source for vector ones, the image for bitmaps. Gives the rev needed to replace it.',
-            inputSchema: object({ sprite: SPRITE, costume: string('Costume name. Default: the current one') }),
+            inputSchema: object({ project: PROJECT, sprite: SPRITE, costume: string('Costume name. Default: the current one') }),
             annotations: readOnly,
-            async run({ sprite, costume }) {
-                const { svg, base64, session: _, ...info } = await call('costume', { sprite, costume });
+            async run({ project, sprite, costume }) {
+                const from = project === undefined ? call : (await openProjectFile(project)).call;
+                const { svg, base64, session: _, ...info } = await from('costume', { sprite, costume });
                 if (svg !== undefined) return [...text(info), ...text(svg)];
                 return [...text(info), { type: 'image', data: base64, mimeType: info.format === 'jpg' ? 'image/jpeg' : `image/${info.format}` }];
             },
@@ -603,7 +639,7 @@ export function createTools(call: Call): Tool[] {
                 'Add, rename and delete costumes (backdrops of the Stage) or sounds of one sprite, one or many at once. Everything in a call applies together or not at all, and is one edit to undo.',
                 'rename: blocks that use the old name get the new one. Names can be patterns: {"name": "walk*", "to": "run*"} keeps the rest of each name, {"name": "*", "to": "frame {nn}"} numbers them 01, 02… in their order ({n} is 1, 2…). Swapping names works.',
                 'delete: names or patterns like "old*". Refused if a script uses one of them, unless used is "delete"; used "keep" deletes only what no script uses and the sprite is not showing. To replace a file and keep its name and place, delete it and add the new one in the same call.',
-                'add: {file} is an SVG, PNG or JPEG for costumes, a WAV or MP3 for sounds, or a folder to add all of those in it; {copy} takes one (or a pattern) from this sprite or from another with from. to names it: * is the name it had, {n} its number. For SVG you write yourself: write_costume.',
+                'add: {file} is an SVG, PNG or JPEG for costumes, a WAV or MP3 for sounds, or a folder to add all of those in it; {copy} takes one (or a pattern) from this sprite, or from another with from, or from another project with project and from; centers are kept. to names it: * is the name it had, {n} its number. For SVG you write yourself: write_costume.',
             ].join('\n'),
             inputSchema: object({
                 sprite: SPRITE,
@@ -611,12 +647,12 @@ export function createTools(call: Call): Tool[] {
                 rename: { type: 'array', items: object({ name: string('Name or pattern'), to: string('New name or pattern') }, ['name', 'to']) },
                 delete: { type: 'array', items: { type: 'string' }, description: 'Names or patterns' },
                 used: { type: 'string', enum: ['refuse', 'keep', 'delete'], description: 'What to do with those of delete that scripts use. Default: refuse' },
-                add: { type: 'array', items: object({ file: string('Absolute path of a file or folder on this computer'), copy: string('Name or pattern to copy instead'), from: string('Sprite to copy from. Default: the same one'), to: string('Name in the project. Default: the name it has') }) },
+                add: { type: 'array', items: object({ file: string('Absolute path of a file or folder on this computer'), copy: string('Name or pattern to copy instead'), from: string('Sprite to copy from. Default: the same one'), project: string('Absolute path of an .sb3 file to copy from'), to: string('Name in the project. Default: the name it has') }) },
             }, ['kind']),
             annotations: { destructiveHint: true },
             async run({ sprite, kind, rename = [], delete: remove = [], used = 'refuse', add = [] }: {
                 sprite?: string; kind: 'costume' | 'sound'; rename?: Array<{ name: string; to: string }>; delete?: string[]; used?: 'refuse' | 'keep' | 'delete';
-                add?: Array<{ file?: string; copy?: string; from?: string; to?: string }>;
+                add?: Array<{ file?: string; copy?: string; from?: string; project?: string; to?: string }>;
             }) {
                 if (kind !== 'costume' && kind !== 'sound') throw new LiveError('bad-kind', 'kind must be "costume" or "sound".');
                 if (!['refuse', 'keep', 'delete'].includes(used)) throw new LiveError('bad-used', 'used must be "refuse", "keep" or "delete".');
@@ -642,13 +678,20 @@ export function createTools(call: Call): Tool[] {
                 const both = removes.filter((a) => renames.has(a.index));
                 if (both.length) throw new LiveError('bad-name', `Nothing was changed: these would be both renamed and deleted: ${quote(both.map((a) => a.name))}`);
 
-                const adds: Array<{ name: string; path?: string; copy?: Asset & { targetId: string } }> = [];
-                for (const { file, copy, from, to } of add) {
+                const adds: Array<{ name: string; path?: string; copy?: Asset & { targetId: string }; other?: { file: ProjectFile; asset: any } }> = [];
+                for (const { file, copy, from, project, to } of add) {
                     if ((file === undefined) === (copy === undefined)) throw new LiveError('bad-file', 'Every add needs either file or copy.');
                     if (file !== undefined) {
                         (await assetFiles(file, kind)).forEach((path, i) => {
                             const own = basename(path, extname(path));
                             adds.push({ name: to ? fillName(to, own, i + 1) : own, path });
+                        });
+                    } else if (project !== undefined) {
+                        const other = await openProjectFile(project);
+                        const source: Snapshot = await other.call('snapshot', { sprite: from ?? target.name });
+                        pickAssets(assetsOf(source), copy!, `${source.target.name} (${kind}s) in that file`).forEach((a, i) => {
+                            const asset = (kind === 'sound' ? source.target.sounds : source.target.costumes)[a.index];
+                            adds.push({ name: to ? fillName(to, a.name, i + 1) : a.name, other: { file: other, asset } });
                         });
                     } else {
                         const source = from === undefined ? snapshot : (await load(from)).snapshot;
@@ -686,7 +729,11 @@ export function createTools(call: Call): Tool[] {
 
                 // One by one, so that each fits through; nothing shows in the project until all of them are fine.
                 const ready: Array<Record<string, unknown>> = [];
-                for (const { name, path, copy } of adds) {
+                for (const { name, path, copy, other } of adds) {
+                    if (other) {
+                        ready.push({ name, staged: (await call('stageAsset', { kind, ...await assetOf(other.file, other.asset) })).id });
+                        continue;
+                    }
                     if (path === undefined) {
                         ready.push({ name, copy });
                         continue;

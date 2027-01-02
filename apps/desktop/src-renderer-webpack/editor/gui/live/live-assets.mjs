@@ -12,7 +12,7 @@ const STAGED_MS = 10 * 60 * 1000;
 
 export const assetMethods = {
   /** Check a file and keep it for editAssets. One call per file, so that many files fit through. */
-  async stageAsset ({kind, format, base64, svg}) {
+  async stageAsset ({kind, format, base64, svg, center, bitmapResolution}) {
     const now = Date.now();
     for (const [id, staged] of this.staged) if (now - staged.at > STAGED_MS) this.staged.delete(id);
     let item;
@@ -22,9 +22,10 @@ export const assetMethods = {
       item = {asset, assetId: asset.assetId, dataFormat: format, format: '', md5: `${asset.assetId}.${format}`};
     } else if (svg === undefined) {
       item = await this._bitmapCostume('', format, base64);
+      if (center) Object.assign(item, {rotationCenterX: center[0], rotationCenterY: center[1], bitmapResolution});
     } else {
       this._checkSvg(svg);
-      item = {dataFormat: 'svg', svg};
+      item = {dataFormat: 'svg', svg, ...(center ? {center} : {})};
     }
     const id = `file${this.nextStaged++}`;
     this.staged.set(id, {kind, item, at: now});
