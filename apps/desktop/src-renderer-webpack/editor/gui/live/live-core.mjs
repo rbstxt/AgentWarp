@@ -549,6 +549,11 @@ export class LiveEditor {
       };
       // Only a workspace on the screen has a palette to add the "return" block to.
       workspace.enableProcedureReturns = () => {};
+      // Its own way to do this also closes the menu or text box the user has open.
+      workspace.clear = function () {
+        while (this.topBlocks_.length) this.topBlocks_[0].dispose();
+        this.variableMap_.clear();
+      };
       Blockly.Events.disable();
       try {
         Blockly.Xml.domToBlock(this._scriptDom(blocks, op.add.top, {}), workspace);
