@@ -5,6 +5,7 @@ import { makeId } from '../core/ids.ts';
 import { LiveError, type Call } from './connection.ts';
 import type { BlockSpec } from '../core/catalog/index.ts';
 import { EditError, placeComment, planEdits, readBlock, readComments, readScripts, readStatements, tidyPlaces, type CommentText, type EditRequest, type ScriptText, type Snapshot } from './project-text.ts';
+import { changedLines, replaceText, type Replacement } from './text-edit.ts';
 import { looseEnds, picksUnnamed, thingsOf, viewOf, type Kind, type Use, type View } from './uses.ts';
 
 export type Content = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string };
@@ -183,6 +184,62 @@ function search(views: View[], find: string, kind?: Kind | 'text'): string {
     return out.length ? out.join('\n') : `Nothing in the project ${kind && kind !== 'text' ? `is a ${kind} named` : 'contains'} ${JSON.stringify(find)}.`;
 }
 
+/** An edit as agents send it: a whole script, or changes to parts of one. */
+interface ScriptEdit {
+    script?: string;
+    rev?: string;
+    code?: string | null;
+    replace?: Replacement[];
+}
+
+/** Longer lists of changed lines are left out of an answer. */
+const MAX_SHOWN = 80;
+
+/**
+ * The whole new code for every edit. Parts are replaced in the script as it is now, so they go together
+ * with what the user did elsewhere in it. Where both changed the same, it is for the agent to sort out.
+ */
+function resolveEdits(edits: ScriptEdit[], scripts: ScriptText[], read?: Map<string, ScriptText>): EditRequest[] {
+    const conflicts: string[] = [];
+    const errors: string[] = [];
+    const out = edits.map((e, i): EditRequest => {
+        const name = edits.length > 1 ? `edit ${i + 1}: ` : '';
+        if ((e.code === undefined) === (e.replace === undefined)) throw new EditError(`${name}give either replace or code`);
+        const now = scripts.find((s) => s.id === e.script);
+        const base = e.script ? read?.get(e.script) : undefined;
+        const conflict = (what: string) => {
+            const known = base && base.rev !== now!.rev && (!e.rev || base.rev === e.rev) ? changedLines(base.code, now!.code) : [];
+            conflicts.push([
+                `${name}${what}`,
+                ...(known.length && known.length <= MAX_SHOWN ? ['What the user changed since you read it (- before, + now):', ...known] : []),
+                ...(known.length && known.length <= MAX_SHOWN && now!.blocks > 60 ? [`script ${now!.id} is now rev ${now!.rev}`] : ['It is now:', show(now!)]),
+            ].join('\n'));
+        };
+        if (!e.replace) {
+            if (now && e.rev && now.rev !== e.rev) conflict(`The user changed script ${now.id} after you read it.`);
+            return { script: e.script, rev: e.rev, code: e.code! };
+        }
+        if (!e.script) throw new EditError(`${name}replace needs the script it is for`);
+        if (!now) throw new EditError(`${name}there is no script ${e.script} here. It may have been deleted; read the scripts again.`);
+        const result = replaceText(now.code, e.replace);
+        if ('code' in result) return { script: e.script, rev: now.rev, code: result.code };
+        const changed = !!base && base.rev !== now.rev;
+        const gone = result.misfits.filter((m) => m.found === 0);
+        if (changed && gone.length) {
+            conflict(`The user changed lines of script ${now.id} that you replace.`);
+        } else {
+            for (const m of result.misfits) {
+                const start = JSON.stringify(e.replace[m.index].old.slice(0, 120));
+                errors.push(`${name}${m.found ? `this is in script ${now.id} ${m.found} times; add lines around it until there is only one: ${start}` : `this is not in script ${now.id}; copy it exactly, with its spaces: ${start}`}`);
+            }
+        }
+        return { script: e.script, rev: now.rev, code: now.code };
+    });
+    if (conflicts.length) throw new LiveError('conflict', ['Nothing was applied.', ...conflicts].join('\n\n'));
+    if (errors.length) throw new EditError(errors.join('\n'));
+    return out;
+}
+
 interface Seen {
     scripts: Map<string, ScriptText>;
     costumes: Map<string, string>;
@@ -306,8 +363,9 @@ export function createTools(call: Call): Tool[] {
             name: 'edit_scripts',
             description: [
                 'Change, add or delete scripts of one sprite. The change appears in the open editor at once, without reloading the project: the stage keeps running and the user keeps their place. A running script uses its new blocks from its next start.',
-                'Each edit is {script, rev, code}: the whole new code of that script. Leave out script and rev to add a new script; code null deletes. Several edits apply together or not at all.',
-                'If the user changed a script since you read it, the edit is refused: read it again and redo your change on top of theirs.',
+                'To change part of a script, give {script, replace: [{old, new}, …]}: each old text has to be in the script exactly once, so copy whole lines, with enough around them. This is the way for anything but a rewrite: it is short, and it leaves alone what the user changes elsewhere in the same script meanwhile.',
+                'To rewrite a script, give {script, rev, code} with its whole new code. Without script and rev it is a new script; code null deletes. Several edits apply together or not at all.',
+                'The user works in the same project. If they changed the very lines you replace, or a script you rewrite, nothing is applied and you get what they changed: work out what both of you want, keep their intent, and send the edit again. Ask them only if the two cannot go together.',
                 'Code: whenFlagClicked(() => { forever(() => { moveSteps(10); }); }); — vars.name and lists.name for data, define("jump %n", { warp: true }, (height = 10) => {...}) and call("jump %n", 5) for custom blocks, `// text` above a block for a comment. The arguments of call() go by position, so pass every one and write undefined for an empty slot; a boolean slot (%b, and the conditions of if, and, or, not) takes a boolean block or undefined, never a number or text. Keep the `// @a…` and `// @c…` lines. Copy the style of the scripts you read. New variables: create_variable first.',
                 'Debugger blocks (after debugger with action on): call("debugger: log %s", vars.x), and the same with warn, error, breakpoint (no %s), start timer, stop timer; read the output with debugger. They slow the project down, so remove them when you are done. Blocks of extensions: block("opcode", { inputs: {…}, fields: {…} }), as add_extension or extensions lists them.',
                 'The answer ends with a check of the whole project: messages nobody receives or sends, custom blocks nobody calls, variables nobody sets, scripts nothing starts, as far as this edit caused them.',
@@ -319,41 +377,56 @@ export function createTools(call: Call): Tool[] {
                     minItems: 1,
                     items: object({
                         script: string('Script id from read_scripts'),
-                        rev: string('Its rev from read_scripts'),
-                        code: { type: ['string', 'null'], description: 'The complete new code, or null to delete the script' },
-                    }, ['code']),
+                        replace: {
+                            type: 'array', minItems: 1, description: 'Changes to parts of the script, in order',
+                            items: object({ old: string('Text that is in the script exactly once'), new: string('What to put there') }, ['old', 'new']),
+                        },
+                        rev: string('For code: its rev from read_scripts'),
+                        code: { type: ['string', 'null'], description: 'Instead of replace: the complete new code, or null to delete the script' },
+                    }),
                 },
                 summary: string('A few words on what this changes, shown to the user for undo'),
             }, ['sprite', 'edits']),
-            async run({ sprite, edits, summary }: { sprite: string; edits: EditRequest[]; summary?: string }) {
-                const { snapshot, scripts } = await load(sprite);
-                const stale = edits.filter((e) => {
-                    const now = scripts.find((s) => s.id === e.script);
-                    return e.script && e.rev && now && now.rev !== e.rev;
-                });
-                if (stale.length) {
-                    throw new LiveError('conflict', [
-                        'The user changed this after you read it, so nothing was applied. Redo your edit on top of the current version:',
-                        ...stale.map((e) => show(scripts.find((s) => s.id === e.script)!)),
-                    ].join('\n\n'));
+            async run({ sprite, edits, summary }: { sprite: string; edits: ScriptEdit[]; summary?: string }) {
+                // The user may change a script between reading it here and applying the edit.
+                for (let attempt = 1; ; attempt++) {
+                    const { snapshot, scripts } = await load(sprite);
+                    const before = seen.get(snapshot.target.id);
+                    const plan = planEdits(snapshot, resolveEdits(edits, scripts, before?.scripts));
+                    let result: any;
+                    try {
+                        result = await call('apply', { targetId: snapshot.target.id, ops: plan.ops, variables: plan.variables, label: summary?.slice(0, 200) });
+                    } catch (error) {
+                        if (attempt < 4 && (error as any)?.code === 'conflict') continue;
+                        throw error;
+                    }
+                    const after = await load(sprite);
+                    const tops = new Set(result.scripts.filter(Boolean).map((s: any) => s.top));
+                    const touched = after.scripts.filter((s) => tops.has(s.top));
+                    const theirs: string[] = [];
+                    const mine = new Map<string, string[]>();
+                    for (const e of edits) {
+                        if (!e.script || !e.replace) continue;
+                        const now = scripts.find((s) => s.id === e.script)!;
+                        const read = before?.scripts.get(e.script);
+                        if (read && read.rev !== now.rev) theirs.push(`The user also changed script ${e.script} since you read it. That is kept:`, ...changedLines(read.code, now.code));
+                        const edited = touched.find((s) => s.top === now.top);
+                        const lines = edited ? changedLines(now.code, edited.code) : [];
+                        if (lines.length && lines.length <= MAX_SHOWN) mine.set(edited!.id, lines);
+                    }
+                    // Only what this edit touched: other changes are still news to the agent.
+                    if (before) {
+                        for (const e of edits) if (e.script) before.scripts.delete(e.script);
+                        for (const s of touched) before.scripts.set(s.id, s);
+                    }
+                    return text([
+                        `Applied as edit ${result.edit}.${result.running ? ' The project is running; the new blocks take effect the next time these scripts start.' : ''}`,
+                        ...plan.warnings.map((w) => `warning: ${w}`),
+                        ...theirs,
+                        ...touched.flatMap((s) => [`script ${s.id} rev ${s.rev}: ${firstLine(s.code).slice(0, 140)}`, ...(mine.get(s.id) ?? [])]),
+                        ...await check(snapshot, after.snapshot),
+                    ].join('\n'));
                 }
-                const plan = planEdits(snapshot, edits);
-                const result = await call('apply', { targetId: snapshot.target.id, ops: plan.ops, variables: plan.variables, label: summary?.slice(0, 200) });
-                const after = await load(sprite);
-                // Only what this edit touched: other changes are still news to the agent.
-                const known = seen.get(snapshot.target.id);
-                const tops = new Set(result.scripts.filter(Boolean).map((s: any) => s.top));
-                const touched = after.scripts.filter((s) => tops.has(s.top));
-                if (known) {
-                    for (const e of edits) if (e.script) known.scripts.delete(e.script);
-                    for (const s of touched) known.scripts.set(s.id, s);
-                }
-                return text([
-                    `Applied as edit ${result.edit}.${result.running ? ' The project is running; the new blocks take effect the next time these scripts start.' : ''}`,
-                    ...plan.warnings.map((w) => `warning: ${w}`),
-                    ...touched.map((s) => `script ${s.id} rev ${s.rev}: ${firstLine(s.code).slice(0, 140)}`),
-                    ...await check(snapshot, after.snapshot),
-                ].join('\n'));
             },
         },
         {

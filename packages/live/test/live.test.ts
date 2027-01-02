@@ -244,6 +244,73 @@ test('SVGs that run code or load files are refused', () => {
     }
 });
 
+test('parts of a script are replaced, next to what the user changes in it', async () => {
+    const p = await withScript('whenFlagClicked(() => {\n  goToXY(0, 0);\n  say("hello");\n  changeX(1);\n});');
+    await p.use('read_scripts', { sprite: 'Sprite1' });
+    humanTypes(p, 'motion_changexby', '7');
+    const out = await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, replace: [{ old: 'say("hello");', new: 'say("bye");\n  show();' }] }] });
+    assert.match(out, /The user also changed script .*\n {4}say\("hello"\);\n- {3}changeX\(1\);\n\+ {3}changeX\("7"\);/);
+    assert.match(out, /- {3}say\("hello"\);\n\+ {3}say\("bye"\);\n\+ {3}show\(\);/);
+    const [now] = await p.scripts('Sprite1');
+    assert.match(now.code, /say\("bye"\);\n {2}show\(\);\n {2}changeX\("7"\);/);
+    await p.use('undo_edit');
+    assert.match((await p.scripts('Sprite1'))[0].code, /say\("hello"\);\n {2}changeX\("7"\);/, 'undo keeps what the user did');
+});
+
+test('where the user changed the same lines, the agent gets both sides and nothing is applied', async () => {
+    const p = await withScript();
+    await p.use('read_scripts', { sprite: 'Sprite1' });
+    humanTypes(p, 'looks_say', 'by hand');
+    const edit = (e: any) => p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, ...e }] });
+    const bothSides = (e: any) => e.code === 'conflict' && /- {3}say\("hello"\);\n\+ {3}say\("by hand"\);/.test(e.message);
+    await assert.rejects(edit({ replace: [{ old: 'say("hello");', new: 'say("agent");' }] }), bothSides);
+    await assert.rejects(edit({ rev: p.script.rev, code: p.script.code.replace('hello', 'agent') }), bothSides);
+    assert.match((await p.scripts('Sprite1'))[0].code, /by hand/);
+    await edit({ replace: [{ old: 'say("by hand");', new: 'say("by hand, and agent");' }] });
+    assert.match((await p.scripts('Sprite1'))[0].code, /by hand, and agent/);
+});
+
+test('a replacement has to fit in one place', async () => {
+    const p = await withScript('whenFlagClicked(() => {\n  show();\n  hide();\n  show();\n});');
+    const edit = (e: any) => p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, ...e }] });
+    await assert.rejects(edit({ replace: [{ old: 'show();', new: 'hide();' }] }), /2 times/);
+    await assert.rejects(edit({ replace: [{ old: 'nowhere();', new: 'hide();' }] }), /not in script/);
+    await assert.rejects(edit({ replace: [{ old: 'hide();', new: 'hide();' }], code: 'x' }), /either replace or code/);
+    await assert.rejects(edit({}), /either replace or code/);
+    await edit({ replace: [{ old: 'show();\n  hide();', new: 'hide();' }, { old: 'hide();\n  show();', new: 'say("$&");' }] });
+    assert.match((await p.scripts('Sprite1'))[0].code, /\{\n {2}say\("\$&"\);\n\}/);
+});
+
+test('a change the user makes while an edit is on its way is kept', async () => {
+    const p = await withScript('whenFlagClicked(() => {\n  say("hello");\n  changeX(1);\n});');
+    let once = true;
+    const tools = createTools(((method: string, params: any) => {
+        if (method === 'apply' && once) {
+            once = false;
+            humanTypes(p, 'motion_changexby', '7');
+        }
+        return p.call(method, params);
+    }) as any);
+    await tools.find((t) => t.name === 'edit_scripts')!.run({ sprite: 'Sprite1', edits: [{ script: p.script.id, replace: [{ old: 'hello', new: 'bye' }] }] });
+    assert.match((await p.scripts('Sprite1'))[0].code, /say\("bye"\);\n {2}changeX\("7"\);/);
+});
+
+test('typing in one script, or working in another sprite, does not hold up an edit', async () => {
+    const p = await withScript();
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  show();\n});' }] });
+    const [first, second] = await p.scripts('Sprite1');
+    const live: any = p.live;
+    const workspace = { isDragging: () => false };
+    live.getWorkspace = () => workspace;
+    live.getBlockly = () => ({ WidgetDiv: { isVisible: () => true, owner_: { sourceBlock_: { workspace, getRootBlock: () => ({ id: first.top }) } } } });
+    live._patchWorkspace = () => null;
+    const edit = (s: any, code: string) => p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: s.id, replace: [{ old: s.code.split('\n').at(-2), new: code }] }] });
+    await edit(second, '  hide();');
+    await assert.rejects(edit(first, '  hide();'), { code: 'busy' });
+    p.vm.setEditingTarget(p.target('Stage').id);
+    await edit(first, '  hide();');
+});
+
 test('edits wait for the user\'s hands, and stay with the project they were meant for', async () => {
     const p = await withScript();
     const live: any = p.live;
