@@ -39,6 +39,9 @@ AgentWarp Desktop は、TurboWarp のエディタの中で [T3 Code](https://git
 - **T3 を大きく表示できます**：タブの右の「⤢」で、メニューバーより下の全体に広がります。「⤡」で元に戻ります。
 - **いくつもの作品を並行して進められます**：エージェントは自分の担当の作品に留まります。別の作品のウィンドウを前に出しても、
   編集先は変わりません。作業フォルダや作品を選ばせたり、複数のエージェントに別々の作品を任せたりできます。
+- **履歴と別案**：「履歴」ボタンから、ファイルへの保存、名前を付けて残す、前の版に戻す、ができます。「重力ありの版を試しに作って」と
+  頼むと、元の作品に触れない別案が別のウィンドウで始まり、気に入ったら採用できます。別案を作る・採用する・戻すのは、頼んだときだけです。
+  履歴は Git の形で、このパソコンのアプリのフォルダにだけ保存されます。
 - **自分の編集が優先されます**：エージェントが読んだ後に自分が変えたスクリプトは上書きされません。
   同じスクリプトでも別の場所なら両方が残り、同じ行が重なったときはエージェントが両方の変更を見てやり直します。
   「↶ AIの編集」ボタンは、エージェントの変更だけを元に戻します。
@@ -151,6 +154,10 @@ AgentWarp Desktop is TurboWarp's editor with [T3 Code](https://github.com/pingdo
 - **T3 can fill the window.** "⤢" next to the tabs spreads it over everything below the menu bar; "⤡" puts it back.
 - **Several projects at once.** Each agent stays with its own project, whichever window you bring to the front. Tell it
   which folder or project to work on, or give several agents one each.
+- **History and alternatives.** The History button saves to the file, keeps versions with a name and goes back to one.
+  Ask to "try a version with gravity" and an alternative begins in a window of its own, without touching the project;
+  take it over if you like it. That, and going back, only happens when you ask for it. The history is a Git repository
+  in the app's folder, on this computer only.
 - **Your edits win.** What you changed after the agent read a script is never overwritten. Changes in different places
   of one script are both kept; where they overlap, the agent sees both sides and redoes its own. The "↶ AI edits"
   button undoes the agent's changes only.

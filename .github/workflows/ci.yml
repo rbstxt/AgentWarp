@@ -42,6 +42,7 @@ jobs:
           for d in packages/core formats/ts tools/vmrun tools/render; do
             (cd "$d" && npm ci --ignore-scripts)
           done
+          (cd apps/desktop && npm ci --ignore-scripts --omit=dev)
       - name: Live editing and MCP
         run: node --test "packages/live/test/*.test.ts"
       - name: Desktop units

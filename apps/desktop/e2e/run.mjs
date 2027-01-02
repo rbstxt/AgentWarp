@@ -1226,7 +1226,7 @@ try {
     }, saved);
     assert.match(await use({action: 'list'}), /before agent edits/, 'the first edit of an agent left a version');
     assert.match((await mcp.tool('versions', {action: 'save'})).text, /no file yet/);
-    assert.match(await use({action: 'keep', name: 'works'}), /version \d+/);
+    assert.match(await use({action: 'keep', name: 'works'}), /version \w+/);
 
     // A person: the dialog, the first save, and a version with a name.
     await page.click('[data-agentwarp-history]');
@@ -1250,11 +1250,11 @@ try {
     const broken = await mcp.tool('edit_scripts', {sprite, edits: [{script: script.id, rev: script.rev, code: null}, {code: 'whenFlagClicked(() => {\n  say("went wrong");\n});'}]});
     assert.ok(broken.ok, broken.text);
     assert.equal((await state()).unsaved, true);
-    const named = (await use({action: 'list'})).match(/version (\d+): .*"by me"/);
+    const named = (await use({action: 'list'})).match(/version (\w+): .*"by me"/);
     assert.ok(named);
     assert.match(await use({action: 'list'}), /"works"/, 'from before the project had a file');
-    const back = await use({action: 'restore', id: Number(named[1])});
-    const other = Number(back.match(/before is version (\d+)/)[1]);
+    const back = await use({action: 'restore', id: named[1]});
+    const other = back.match(/before is version (\w+)/)[1];
     await until('the blocks of the version', async () => /multiply/.test(await canvasText()) && !/went wrong/.test(await canvasText()));
     const now = await state();
     assert.equal(now.file, 'saved.sb3', 'still the same file');
@@ -1265,7 +1265,7 @@ try {
 
     // And back again, by hand this time.
     await page.click('[data-agentwarp-history]');
-    await page.click(`dialog[data-agentwarp-versions] li[data-version="${other}"] button`);
+    await page.click(`dialog[data-agentwarp-versions] li[data-version^="${other}"] button`);
     await until('the state from before', async () => /went wrong/.test(await canvasText()) && !(await page.$('[class*="loader_background"]')));
     await until('T3 after the loading screen', t3Visible);
     // Nobody told the agent, so it has to look again before it does anything.
@@ -1281,6 +1281,57 @@ try {
     screenshot('15-restored');
     clearInterval(allowing);
     return (await use({action: 'list'})).split('\n').length + ' lines';
+  });
+
+  await step('alternatives: begun on request in a window of their own, taken over, put away', async () => {
+    const file = path.join(temporary, 'Variants.sb3');
+    fs.copyFileSync(path.resolve(root, '../../packages/cli/template.sb3'), file);
+    const use = async (name, args) => {
+      const result = await mcp.tool(name, {project: file, ...args});
+      assert.ok(result.ok, result.text);
+      return result.text;
+    };
+    await use('projects', {action: 'open'});
+    const say = (project, text) => use('edit_scripts', {project, sprite: 'Sprite1', edits: [{code: `whenFlagClicked(() => {\n  say("${text}");\n});`}]});
+    const said = async (project) => ((await use('read_scripts', {project, sprite: 'Sprite1'})).match(/say\("([^"]*)"\)/g) || []).join();
+    await say(file, 'one');
+    const begin = async (name) => {
+      const [project] = (await use('alternatives', {action: 'begin', name})).match(/open-\d+/);
+      await until('the alternative', async () => (await mcp.tool('read_scripts', {project, sprite: 'Sprite1'})).text.includes('say("one")'));
+      return project;
+    };
+    const first = await begin('gravity');
+    await say(first, 'falls');
+    assert.equal(await said(file), 'say("one")', 'the project is left alone');
+    assert.match(await use('alternatives', {action: 'adopt', name: 'gravity'}), /now as in "gravity"/);
+    assert.equal(await said(file), 'say("one"),say("falls")');
+
+    const second = await begin('colours');
+    await say(second, 'blue');
+    await say(file, 'meanwhile');
+    assert.match(await use('alternatives', {action: 'adopt', name: 'colours'}), /Nothing was changed yet[^]*added: script/);
+    assert.equal(await said(file), 'say("one"),say("falls"),say("meanwhile")');
+    await use('alternatives', {action: 'away', name: 'colours'});
+    await until('its window to close', async () => !(await mcp.tool('projects')).text.includes(`${second}:`));
+    const list = await use('versions', {action: 'list'});
+    assert.match(list, /"gravity"/);
+    assert.doesNotMatch(list, /colours/);
+
+    // For a person: the window lists them too.
+    const window = Number(/(\d+)/.exec((await mcp.tool('projects')).text.split('\n').find((l) => l.includes('Variants.sb3')))[1]);
+    const shown = await app.evaluate(async ({BrowserWindow}, id) => {
+      const {webContents} = BrowserWindow.fromId(id);
+      return webContents.executeJavaScript(`(async () => {
+        document.querySelector('[data-agentwarp-history]').click();
+        for (let i = 0; i < 50 && !document.querySelector('[data-line]'); i++) await new Promise((r) => setTimeout(r, 100));
+        const text = document.querySelector('dialog[data-agentwarp-versions]').textContent;
+        document.querySelector('dialog[data-agentwarp-versions]').close();
+        return text;
+      })()`);
+    }, window);
+    assert.match(shown, /gravity/);
+    await app.evaluate(({BrowserWindow}, ids) => ids.forEach((id) => BrowserWindow.fromId(id).destroy()), [window, Number(first.slice(5))]);
+    return list.split('\n')[1];
   });
 } catch (error) {
   failed = true;

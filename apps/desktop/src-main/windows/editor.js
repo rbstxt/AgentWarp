@@ -6,6 +6,7 @@ const nodeCrypto = require('crypto');
 const {app, dialog} = require('electron');
 const T3View = require('../t3-view');
 const LiveServer = require('../live-server');
+const History = require('../history');
 const ProjectRunningWindow = require('./project-running-window');
 const AddonsWindow = require('./addons');
 const DesktopSettingsWindow = require('./desktop-settings');
@@ -28,6 +29,8 @@ const TYPE_FILE = 'file';
 const TYPE_URL = 'url';
 const TYPE_SCRATCH = 'scratch';
 const TYPE_SAMPLE = 'sample';
+/** AgentWarp: an alternative from the history of a project */
+const TYPE_HISTORY = 'history';
 
 class OpenedFile {
   constructor (type, path) {
@@ -93,6 +96,13 @@ class OpenedFile {
         };
       }
       throw new Error('Unsafe join');
+    }
+
+    if (this.type === TYPE_HISTORY) {
+      return {
+        name: `${this.path.title}.sb3`,
+        data: await History.readLine(this.path)
+      };
     }
 
     throw new Error(`Unknown type: ${this.type}`);
@@ -243,6 +253,7 @@ class EditorWindow extends ProjectRunningWindow {
     // AgentWarp: T3 Code under the stage, and live edits from its agents.
     this.t3 = new T3View(this);
     LiveServer.addWindow(this);
+    History.addWindow(this, initialFile && initialFile.type === TYPE_HISTORY ? initialFile.path : null);
 
     /**
      * @param {string} id
@@ -593,6 +604,11 @@ class EditorWindow extends ProjectRunningWindow {
   getFilePath () {
     const file = this.activeFileId === null ? null : this.openedFiles.get(this.activeFileId);
     return file && file.type === TYPE_FILE ? file.path : null;
+  }
+
+  /** @param {{id: string, line: string, name: string, title: string}} alternative */
+  static openAlternative (alternative, inFront) {
+    return new EditorWindow(new OpenedFile(TYPE_HISTORY, alternative), false, !inFront);
   }
 
   /**

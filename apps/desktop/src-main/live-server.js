@@ -13,11 +13,13 @@ const path = require('path');
 const {app} = require('electron');
 const settings = require('./settings');
 const Tester = require('./tester');
+const History = require('./history');
 
 const MAX_BODY = 32 * 1024 * 1024;
 const CALL_TIMEOUT = 30000;
 const METHODS = new Set(['projects', 'open', 'identity', 'state', 'snapshot', 'costume', 'apply', 'writeCostume', 'createVariable', 'undo', 'control', 'stageImage', 'addBitmap', 'stageAsset', 'editAssets', 'createSprite', 'inspect', 'play',
-  'arrange', 'monitors', 'setMonitors', 'settings', 'setSettings', 'extensions', 'loadExtension', 'debug', 'versions', 'keepVersion', 'restoreVersion', 'saveFile']);
+  'arrange', 'monitors', 'setMonitors', 'settings', 'setSettings', 'extensions', 'loadExtension', 'debug', 'versions', 'keepVersion', 'restoreVersion', 'saveFile',
+  'versionFile', 'beginAlternative', 'adoptAlternative', 'finishAlternative', 'putAwayAlternative']);
 
 /** What the background copy of a project can be asked for. */
 const TEST_METHODS = new Set(['play', 'stageImage', 'inspect']);
@@ -56,7 +58,7 @@ const testerOf = (editor) => {
 /** What agents choose a project by. */
 const describe = async (editor) => {
   const {result} = await callWindow(editor, 'identity', {}, 3000);
-  return {window: editor.window.id, id: (result && result.id) || null, title: (result && result.title) || '', file: editor.getFilePath()};
+  return {window: editor.window.id, id: (result && result.id) || null, title: (result && result.title) || '', file: editor.getFilePath(), alternative: History.lineOf(editor).name};
 };
 
 const samePath = (a, b) => {
@@ -194,5 +196,7 @@ const addWindow = (editor) => {
     }
   });
 };
+
+History.setLive({windows, callWindow});
 
 module.exports = {addWindow};

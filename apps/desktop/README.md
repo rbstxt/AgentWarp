@@ -29,6 +29,8 @@ T3 Code that is installed on the computer.
 - `src-main/tester.js` and `src-renderer-webpack/editor/tester`: where agents test. A window that is never shown
   runs a copy of the project with the VM and the renderer only: no editor, no sound, and a clock that moves
   frame by frame (`virtual-time.mjs`). It starts with the first edit or test and closes after five minutes without one.
+- `src-main/history-store.js`: the history of a project, a bare Git repository in `history/<id>.git` in the folder of the
+  app, with one file for each script. `history.js` runs it in a worker and opens alternatives, which are branches.
 - `src-main/live-server.js`: passes calls from the MCP server to the editor. It listens on 127.0.0.1
   with a new random token for each launch, kept in `~/.config/agentwarp/live.json` (mode 0600).
 

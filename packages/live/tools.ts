@@ -1089,22 +1089,26 @@ function projectTools(connection: Connection): Tool[] {
                 'save writes the open project, with the user\'s own unsaved changes, over its .sb3 file: only when the user asked for that.',
                 'list shows the versions there are. They are made without you: before your first edit, after every save, before a restore. keep adds one with a name, before a big change or when something works.',
                 'restore puts the whole project back to a version, including what the user did since: only when the user wants that. What is there now is kept as a version first, and the file does not change until it is saved. To take back just your own last edits, use undo_edit.',
+                'file writes a version to an .sb3 and gives its path, for read_scripts, compare_projects and the like: to see what changed since, or to bring back one script of it.',
+                'The history is a Git repository in the folder of the app, on this computer only.',
             ].join('\n'),
             inputSchema: object({
-                action: { type: 'string', enum: ['list', 'save', 'keep', 'restore'] },
+                action: { type: 'string', enum: ['list', 'save', 'keep', 'restore', 'file'] },
                 name: string('For keep: a few words in the language of the user'),
-                id: number('For restore: the version from list'),
+                id: string('For restore and file: the version from list'),
             }, ['action']),
             annotations: { destructiveHint: true },
-            async run({ action, name, id }: { action: string; name?: string; id?: number }) {
+            async run({ action, name, id }: { action: string; name?: string; id?: string }) {
                 const unsaved = (s: any) => `${s.file ? `File: ${s.file}` : 'No file yet'}${s.unsaved ? ', with unsaved changes' : ', everything is saved'}`;
                 if (action === 'list') {
                     const result = await call('versions');
-                    const what: Record<string, string> = { auto: 'automatic', edit: 'before agent edits', saved: 'when it was saved', restore: 'before another version was restored', named: 'kept' };
+                    const what: Record<string, string> = { auto: 'automatic', edit: 'before agent edits', saved: 'when it was saved', restore: 'before another version was restored', named: 'kept', returned: 'came back in another file', adopted: 'an alternative was taken over' };
                     return text([
                         unsaved(result),
-                        ...result.versions.map((v: any) => `version ${v.id}: ${new Date(v.created * 1000).toLocaleString('sv')} ${v.name ? JSON.stringify(v.name) : what[v.kind] ?? v.kind}${v.saved && v.kind !== 'saved' ? ', saved to the file' : ''}${v.current ? ' (same as now)' : ''}`),
+                        ...result.versions.map((v: any) => `version ${String(v.id).slice(0, 10)}: ${new Date(v.created * 1000).toLocaleString('sv')} ${v.name ? JSON.stringify(v.name) : what[v.kind] ?? v.kind}${v.saved && v.kind !== 'saved' ? ', saved to the file' : ''}${v.current ? ' (same as now)' : ''}`),
                         ...(result.versions.length ? [] : ['No versions yet.']),
+                        ...(result.alternative ? [`This is the alternative ${JSON.stringify(result.alternative)}.`] : []),
+                        ...(result.alternatives ?? []).filter((a: any) => !a.here).map((a: any) => `alternative ${JSON.stringify(a.name)}${a.open ? ', open' : ''}${a.adopted ? ', taken over' : ''}`),
                     ].join('\n'));
                 }
                 if (action === 'save') {
@@ -1113,14 +1117,55 @@ function projectTools(connection: Connection): Tool[] {
                 }
                 if (action === 'keep') {
                     if (!name?.trim()) throw new LiveError('bad-name', 'Give the version a name.');
-                    return text(`Kept as version ${(await call('keepVersion', { name: name.trim() })).id}.`);
+                    return text(`Kept as version ${String((await call('keepVersion', { name: name.trim() })).id).slice(0, 10)}.`);
                 }
                 if (action === 'restore') {
-                    if (typeof id !== 'number') throw new LiveError('no-version', 'Give the id of a version from list.');
+                    if (!id) throw new LiveError('no-version', 'Give the id of a version from list.');
                     const result = await call('restoreVersion', { id });
-                    return text(`The project is back at version ${id}. What was there before is version ${result.kept}. Nothing is saved to the file yet. Read scripts again before you edit them.`);
+                    return text(`The project is back at version ${id}. What was there before is version ${String(result.kept).slice(0, 10)}. Nothing is saved to the file yet. Read scripts again before you edit them.`);
                 }
-                throw new LiveError('bad-action', 'action must be "list", "save", "keep" or "restore".');
+                if (action === 'file') {
+                    if (!id) throw new LiveError('no-version', 'Give the id of a version from list.');
+                    return text((await call('versionFile', { id })).file);
+                }
+                throw new LiveError('bad-action', 'action must be "list", "save", "keep", "restore" or "file".');
+            },
+        },
+        {
+            name: 'alternatives',
+            description: [
+                'Try something without touching the project: an alternative is a copy of it in a window of its own, with its own history. Use all of this only when the user asks for it, for example "try a version with gravity", "make three variants", "use that one".',
+                'begin: start one from the project as it is now, with a short name in the language of the user. It opens behind what the user is doing. Work on it with the project it gives you ("open-3"), while the user goes on in the original. For several variants, begin several.',
+                'adopt: take one over into the project it came from. If nobody changed the original meanwhile, it is done. Otherwise nothing is changed yet, and you get what the alternative changed: bring that into the original with the usual tools, next to what was done there, test it, and then call finish.',
+                'away: close it and take it off the list. It stays in the history.',
+                'To tell the user what differs, use compare_projects with files from versions. versions, action list, shows the alternatives there are.',
+            ].join('\n'),
+            inputSchema: object({
+                action: { type: 'string', enum: ['begin', 'adopt', 'finish', 'away'] },
+                name: string('Name of the alternative'),
+            }, ['action', 'name']),
+            annotations: { destructiveHint: true },
+            async run({ action, name }: { action: string; name: string }) {
+                if (typeof name !== 'string' || !name.trim()) throw new LiveError('bad-name', 'Give the alternative a name.');
+                if (action === 'begin') {
+                    const { window } = await call('beginAlternative', { name: name.trim() });
+                    return text(`Begun. The alternative ${JSON.stringify(name.trim())} is open-${window}: give that as project to the other tools. It may take a moment to load. Your chosen project is still the original.`);
+                }
+                if (action === 'adopt') {
+                    const result = await call('adoptAlternative', { name });
+                    if (result.adopted) return text(`The project is now as in ${JSON.stringify(result.name)}. What was there before is version ${String(result.kept).slice(0, 10)}. Nothing is saved to the file yet. Read scripts again before you edit them.`);
+                    return text([
+                        `The original was changed since ${JSON.stringify(result.name)} began, so both have to be put together. Nothing was changed yet.`,
+                        `Before: ${result.before}`,
+                        `The alternative: ${result.after}`,
+                        'Bring these changes into the project: scripts with edit_scripts, costumes and sounds with edit_assets (project: the file of the alternative). Keep what was done in the original. Ask the user only where the two cannot go together. Then test it, and call this with action finish.',
+                        '',
+                        compareProjects(await loadAll(result.before), await loadAll(result.after)),
+                    ].join('\n'));
+                }
+                if (action === 'finish') return text(`${JSON.stringify((await call('finishAlternative', { name })).name)} is part of the project now. Nothing is saved to the file yet.`);
+                if (action === 'away') return text(`${JSON.stringify((await call('putAwayAlternative', { name })).name)} is put away. It stays in the history.`);
+                throw new LiveError('bad-action', 'action must be "begin", "adopt", "finish" or "away".');
             },
         },
         {
