@@ -16,7 +16,7 @@ const Tester = require('./tester');
 
 const MAX_BODY = 32 * 1024 * 1024;
 const CALL_TIMEOUT = 30000;
-const METHODS = new Set(['state', 'snapshot', 'costume', 'apply', 'writeCostume', 'createVariable', 'undo', 'control', 'stageImage', 'addBitmap', 'stageAsset', 'editAssets', 'createSprite', 'inspect', 'play',
+const METHODS = new Set(['projects', 'open', 'identity', 'state', 'snapshot', 'costume', 'apply', 'writeCostume', 'createVariable', 'undo', 'control', 'stageImage', 'addBitmap', 'stageAsset', 'editAssets', 'createSprite', 'inspect', 'play',
   'arrange', 'monitors', 'setMonitors', 'settings', 'setSettings', 'extensions', 'loadExtension', 'debug', 'versions', 'keepVersion', 'restoreVersion', 'saveFile']);
 
 /** What the background copy of a project can be asked for. */
@@ -31,19 +31,19 @@ const discoveryFile = () => process.env.AGENTWARP_LIVE_FILE || path.join(os.home
 const token = crypto.randomBytes(32).toString('hex');
 /** These need the project to keep drawing, also while its window is behind the agent's. */
 const LIVE_METHODS = new Set(['control', 'stageImage', 'play', 'setMonitors', 'setSettings', 'loadExtension', 'debug', 'keepVersion', 'restoreVersion', 'saveFile']);
-/** Editor windows, most recently focused first. */
+/** Editor windows, in the order they were opened. */
 const windows = [];
 const pending = new Map();
 let server = null;
 
-const callWindow = (editor, method, params) => new Promise((resolve) => {
+const callWindow = (editor, method, params, timeout = CALL_TIMEOUT) => new Promise((resolve) => {
   const id = crypto.randomUUID();
   const finish = (reply) => {
     clearTimeout(timer);
     pending.delete(id);
     resolve(reply);
   };
-  const timer = setTimeout(() => finish({error: {code: 'timeout', message: 'The editor did not answer in time. Check the current state before trying again.'}}), CALL_TIMEOUT);
+  const timer = setTimeout(() => finish({error: {code: 'timeout', message: 'The editor did not answer in time. Check the current state before trying again.'}}), timeout);
   pending.set(id, {editor, finish});
   editor.window.webContents.send('agentwarp-live-call', {id, method, params});
 });
@@ -53,15 +53,52 @@ const testerOf = (editor) => {
   return testers.get(editor);
 };
 
+/** What agents choose a project by. */
+const describe = async (editor) => {
+  const {result} = await callWindow(editor, 'identity', {}, 3000);
+  return {window: editor.window.id, id: (result && result.id) || null, title: (result && result.title) || '', file: editor.getFilePath()};
+};
+
+const samePath = (a, b) => {
+  const real = (file) => {
+    try {
+      return fs.realpathSync.native(file);
+    } catch (e) {
+      return path.resolve(file);
+    }
+  };
+  return real(a).normalize('NFC') === real(b).normalize('NFC');
+};
+
+/** Open a project in a window of its own, behind what the user is doing. */
+const openFile = async (file) => {
+  const fail = (message) => ({error: {code: 'bad-file', message}});
+  if (typeof file !== 'string' || !path.isAbsolute(file) || !/\.sb[23]?$/i.test(file)) return fail('file must be the absolute path of an .sb3 file.');
+  if (!fs.existsSync(file)) return fail(`There is no file ${file}.`);
+  let editor = windows.find((w) => w.getFilePath() && samePath(w.getFilePath(), file));
+  if (!editor) {
+    const EditorWindow = require('./windows/editor'); // Late, as it needs this file.
+    editor = EditorWindow.openInBackground(file);
+    const end = Date.now() + CALL_TIMEOUT;
+    for (;;) {
+      const {result} = await callWindow(editor, 'identity', {}, 3000);
+      if (result && result.ready) break;
+      if (!windows.includes(editor)) return fail(`${file} could not be opened.`);
+      if (Date.now() > end) return {error: {code: 'loading', message: `${file} is still being loaded. Look with projects in a moment.`}};
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+  }
+  return {result: {project: await describe(editor)}};
+};
+
 const handle = async ({method, params = {}, window: windowId}) => {
   const isTest = method === 'test' && TEST_METHODS.has(params.method);
   if (!METHODS.has(method) && !isTest) return {error: {code: 'unknown-method', message: `unknown method ${method}`}};
-  const editor = windowId ? windows.find((w) => w.window.id === windowId) : windows[0];
-  if (!editor) {
-    return {error: windowId ?
-      {code: 'project-changed', message: 'The editor window you were working in was closed. Read the state again.'} :
-      {code: 'no-window', message: 'No project is open in AgentWarp.'}};
-  }
+  if (method === 'projects') return {result: {projects: await Promise.all(windows.map(describe))}};
+  if (method === 'open') return openFile(params.file);
+  // Never the window in front: the user looks at one project while agents work in others.
+  const editor = windows.find((w) => w.window.id === windowId);
+  if (!editor) return {error: {code: 'project-changed', message: 'The editor window of this project was closed. Look with projects.'}};
   if (LIVE_METHODS.has(method)) keepAwake(editor);
   const {session} = params;
   const copy = (known) => callWindow(editor, 'copy', {...known, session});
@@ -143,14 +180,10 @@ app.on('will-quit', () => {
 /** @param {import('./windows/editor')} editor */
 const addWindow = (editor) => {
   if (!server) start();
-  windows.unshift(editor);
+  windows.push(editor);
   editor.ipc.on('agentwarp-live-reply', (event, id, reply) => {
     const call = pending.get(id);
     if (call && call.editor === editor) call.finish(reply);
-  });
-  editor.window.on('focus', () => {
-    const index = windows.indexOf(editor);
-    if (index > 0) windows.unshift(...windows.splice(index, 1));
   });
   editor.window.on('closed', () => {
     const index = windows.indexOf(editor);

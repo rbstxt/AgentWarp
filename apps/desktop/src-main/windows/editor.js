@@ -220,7 +220,7 @@ class EditorWindow extends ProjectRunningWindow {
    * @param {OpenedFile|null} initialFile
    * @param {boolean} isInitiallyFullscreen
    */
-  constructor (initialFile, isInitiallyFullscreen) {
+  constructor (initialFile, isInitiallyFullscreen, inBackground = false) {
     super();
 
     /**
@@ -585,7 +585,22 @@ class EditorWindow extends ProjectRunningWindow {
     });
 
     this.loadURL('tw-editor://./gui/gui.html');
-    this.show();
+    if (inBackground) this.window.showInactive();
+    else this.show();
+  }
+
+  /** @returns {string|null} Where the project is on this computer, if it was opened from or saved to a file */
+  getFilePath () {
+    const file = this.activeFileId === null ? null : this.openedFiles.get(this.activeFileId);
+    return file && file.type === TYPE_FILE ? file.path : null;
+  }
+
+  /**
+   * Open a file for an agent, without taking the user away from what they do.
+   * @param {string} file Absolute path
+   */
+  static openInBackground (file) {
+    return new EditorWindow(new OpenedFile(TYPE_FILE, file), false, true);
   }
 
   getPreload () {

@@ -37,6 +37,8 @@ AgentWarp Desktop は、TurboWarp のエディタの中で [T3 Code](https://git
 - **ブロックパレットの場所でも使えます**：カテゴリー一覧の下の「T3 Code」を押すと、左のブロックパレットが T3 に替わります。
   境界線をドラッグすると幅が変わり、「ブロックパレット」を押すと元に戻ります。
 - **T3 を大きく表示できます**：タブの右の「⤢」で、メニューバーより下の全体に広がります。「⤡」で元に戻ります。
+- **いくつもの作品を並行して進められます**：エージェントは自分の担当の作品に留まります。別の作品のウィンドウを前に出しても、
+  編集先は変わりません。作業フォルダや作品を選ばせたり、複数のエージェントに別々の作品を任せたりできます。
 - **自分の編集が優先されます**：エージェントが読んだ後に自分が変えたスクリプトは上書きされません。
   同じスクリプトでも別の場所なら両方が残り、同じ行が重なったときはエージェントが両方の変更を見てやり直します。
   「↶ AIの編集」ボタンは、エージェントの変更だけを元に戻します。
@@ -57,6 +59,7 @@ AgentWarp Desktop は、TurboWarp のエディタの中で [T3 Code](https://git
 
 ### 制限
 
+- エージェントが編集した作品には、同じ作品だと見分けるためのランダムな ID が入ります。ステージのコメントにある TurboWarp の設定の中です。
 - 拡張機能の追加と更新は「↶ AIの編集」では戻せません。
 - T3 Code の自動接続は、`t3` コマンドと起動中の T3 Code のバージョンが同じときだけ使えます。
 - Linux の AppImage は起動のたびに場所が変わるため、コピーした MCP 設定が次回使えません。`.tar.gz` 版を使うか、
@@ -146,6 +149,8 @@ AgentWarp Desktop is TurboWarp's editor with [T3 Code](https://github.com/pingdo
 - **Or where the block palette is.** "T3 Code" below the block categories swaps the palette for T3. Drag the border to
   change its width; "Block palette" brings the palette back.
 - **T3 can fill the window.** "⤢" next to the tabs spreads it over everything below the menu bar; "⤡" puts it back.
+- **Several projects at once.** Each agent stays with its own project, whichever window you bring to the front. Tell it
+  which folder or project to work on, or give several agents one each.
 - **Your edits win.** What you changed after the agent read a script is never overwritten. Changes in different places
   of one script are both kept; where they overlap, the agent sees both sides and redoes its own. The "↶ AI edits"
   button undoes the agent's changes only.
@@ -166,6 +171,8 @@ Then ask for things like "fix the block I selected" or "make this backdrop a nig
 
 ### Limits
 
+- A project that an agent has edited carries a random id, to recognize it later. It is among TurboWarp's settings, in the
+  comment on the Stage.
 - "↶ AI edits" cannot undo adding or updating an extension.
 - Automatic connection needs the `t3` command and the running T3 Code to be the same version.
 - A Linux AppImage runs from a different place each time, so copied MCP settings stop working. Use the

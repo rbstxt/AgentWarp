@@ -5,6 +5,7 @@ import AddonHooks from 'scratch-gui/src/addons/hooks';
 import AddonSettings from 'scratch-gui/src/addons/settings-store-singleton';
 import {getRunningThread, isPaused, setPaused, singleStep} from 'scratch-gui/src/addons/addons/debugger/module.js';
 import {openRestorePointModal} from 'scratch-gui/src/reducers/modals';
+import {getIsShowingProject} from 'scratch-gui/src/reducers/project-state';
 import {setUsername, setUsernameInvalid} from 'scratch-gui/src/reducers/tw';
 import sb3 from 'scratch-vm/src/serialization/sb3';
 import {LiveEditor} from './live-core.mjs';
@@ -87,6 +88,7 @@ const start = (store) => {
         store.dispatch(setUsernameInvalid(false));
       }
     },
+    isReady: () => getIsShowingProject(getGUI().projectState.loadingState),
     getTitle: () => getGUI().projectTitle,
     versions,
     onJournal: (count) => pane.setEdits(count)

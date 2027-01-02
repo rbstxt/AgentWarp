@@ -256,7 +256,7 @@ export const settingsMethods = {
   },
 
   settings () {
-    return {session: this.session, settings: this._readSettings(), savedInProject: !!this._settingsComment()};
+    return {session: this.session, settings: this._readSettings(), savedInProject: this._hasStoredSettings()};
   },
 
   async setSettings ({changes = {}, save, label}) {
@@ -280,12 +280,12 @@ export const settingsMethods = {
       this._setFreeComment(stage, after.id, after.value);
       if (!before || before.value.text !== after.value.text) comments.push({id: after.id, before: before && before.value, after: after.value});
     }
-    if (!keys.length && !comments.length) return {session: this.session, edit: null, settings: now, savedInProject: !!this._settingsComment()};
+    if (!keys.length && !comments.length) return {session: this.session, edit: null, settings: now, savedInProject: this._hasStoredSettings()};
     const edit = this._pushJournal({
       id: this.nextEntry++, kind: 'settings', label: label || `Changed settings: ${[...keys, ...(comments.length ? ['saved in the project'] : [])].join(', ')}`,
       targetId: stage.id, variables: [], ops: [], before: clone(pick(now)), after: clone(pick(changes)), comments
     });
-    return {session: this.session, edit, settings: this._readSettings(), savedInProject: !!this._settingsComment()};
+    return {session: this.session, edit, settings: this._readSettings(), savedInProject: this._hasStoredSettings()};
   },
 
   _undoSettings (entry, stage, refuse) {
