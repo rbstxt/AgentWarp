@@ -28,6 +28,7 @@ const string = (description: string) => ({ type: 'string', description });
 const number = (description: string) => ({ type: 'number', description });
 const object = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const readOnly = { readOnlyHint: true, openWorldHint: false };
+const WHERE = { type: 'string', enum: ['editor', 'test'], description: 'Default: editor' };
 const PROJECT = string('Absolute path of an .sb3 file to read instead of the open project. It is not opened or changed');
 const SPRITE = string('Sprite name, or "Stage". Default: the sprite the user is editing');
 
@@ -925,21 +926,21 @@ export function createTools(call: Call): Tool[] {
         },
         {
             name: 'see_stage',
-            description: 'A picture of the stage as it looks right now, with the timer.',
-            inputSchema: object({}),
+            description: 'A picture of the stage as it looks right now, with the timer: what the user sees, or with where "test" the background copy as play left it.',
+            inputSchema: object({ where: WHERE }),
             annotations: readOnly,
-            async run() {
-                const result = await call('stageImage');
+            async run({ where } = {} as any) {
+                const result = where === 'test' ? await call('test', { method: 'stageImage' }) : await call('stageImage');
                 return [...text(`timer: ${result.timer}`), image(result.image)];
             },
         },
         {
             name: 'inspect',
-            description: 'What the project is doing right now: values of variables and lists, timer, clones, pressed keys, a question it is asking, and script errors. Works while it runs or is paused.',
-            inputSchema: object({ names: { type: 'array', items: { type: 'string' }, description: 'Only these: "score", "Sprite1.hp", "Sprite1.x", "timer", "clones". Lists show up to 100 items. Default: every variable, lists shortened' } }),
+            description: 'What the project is doing right now: values of variables and lists, timer, clones, pressed keys, a question it is asking, and script errors. Works while it runs or is paused. This is the user\'s own stage, or with where "test" the background copy as play left it.',
+            inputSchema: object({ where: WHERE, names: { type: 'array', items: { type: 'string' }, description: 'Only these: "score", "Sprite1.hp", "Sprite1.x", "timer", "clones". Lists show up to 100 items. Default: every variable, lists shortened' } }),
             annotations: readOnly,
-            async run({ names }) {
-                const { session: _, ...result } = await call('inspect', { names });
+            async run({ where, names }) {
+                const { session: _, ...result } = where === 'test' ? await call('test', { method: 'inspect', params: { names } }) : await call('inspect', { names });
                 return text(result);
             },
         },
@@ -948,17 +949,38 @@ export function createTools(call: Call): Tool[] {
             description: [
                 'Test the project by using it like a person: keys, mouse, answers and waits in one go, with values recorded over time and screenshots at chosen moments. This is the way to check that your change works.',
                 'Each step is one of: {"wait": 500} (ms), {"until": "score >= 10", "timeout": 5000}, {"key": "space", "hold": 200}, {"keyDown": "right"}, {"keyUp": "right"}, {"click": {"x": 0, "y": 0}} or {"click": {"sprite": "Button"}}, {"move": {"x": 0, "y": 0}}, {"mouseDown": true}, {"mouseUp": true}, {"answer": "text"}, {"screenshot": true}, {"pause": true} (freezes the project there and ends).',
-                'For a drag: move, mouseDown, move, mouseUp. Positions are stage coordinates. At most 20 seconds per call. Keys still held are released at the end.',
-                'It is the user\'s own window: with start the project begins from the top and the timer resets.',
+                'For a drag: move, mouseDown, move, mouseUp. Positions are stage coordinates. Keys still held are released at the end.',
+                'It runs in a copy of the project in the background, without sound: the user\'s own stage, and what they do there, are not touched. Time moves frame by frame there, so a picture after {"wait": 1330} is exactly that moment, and a minute of the project takes less than a minute. frameMs says what a frame costs; above 16 it would not keep up at 60 FPS.',
+                'start and run take over the latest edits. Without them it goes on where the last call ended, so look further with more steps, or with inspect and see_stage and where "test".',
+                'run tests one part alone: a script that is only there for this test, such as whenFlagClicked(() => { call("draw %n", 5); });, together with set for the values it needs.',
+                'With where "editor" it is the user\'s own stage, at most 20 seconds: only when the user asks to see it there, or for what the background cannot do (pause, camera, microphone, cloud). If they click the flag or stop meanwhile, it ends.',
             ].join('\n'),
             inputSchema: object({
                 start: { type: 'boolean', description: 'Click the green flag first. Default: continue with what is running' },
+                run: { ...object({ sprite: string('Sprite name, or "Stage"'), code: string('One script, written as for edit_scripts') }, ['sprite', 'code']), description: 'Instead of start: run only this script' },
+                set: { type: 'object', description: 'Values to begin with: {"score": 5, "Sprite1.items": [1, 2]}, or single items of a list: {"Sprite1.items": {"31": 0.7}}' },
+                where: { type: 'string', enum: ['test', 'editor'], description: 'Default: test' },
                 steps: { type: 'array', items: { type: 'object' }, description: 'What to do, in order' },
                 watch: { type: 'array', items: { type: 'string' }, description: 'Values to record after every step: "score", "Sprite1.x", "Sprite1.costume", "timer", "clones"' },
                 every: number('Also record them every so many ms, to follow a movement'),
             }),
-            async run(args) {
-                const { session: _, screenshots, timeline, stopped, logs = [], ...result } = await call('play', args);
+            async run({ where, run, ...args }) {
+                let reply: any;
+                if (where === 'editor') {
+                    if (run || args.set) throw new LiveError('bad-step', 'run and set are only for background tests.');
+                    reply = await call('play', args);
+                } else {
+                    let script;
+                    if (run) {
+                        if (args.start) throw new LiveError('bad-step', 'Give either start or run.');
+                        const { snapshot } = await load(run.sprite);
+                        const plan = planEdits(snapshot, [{ code: run.code }]);
+                        if (plan.ops.length !== 1) throw new LiveError('bad-step', 'run takes one script.');
+                        script = { sprite: snapshot.target.isStage ? 'Stage' : snapshot.target.name, ops: plan.ops, variables: plan.variables };
+                    }
+                    reply = await call('test', { method: 'play', fresh: !!(args.start || run), params: { ...args, ...(script ? { script } : {}) } });
+                }
+                const { session: _, screenshots, timeline, stopped, logs = [], ...result } = reply;
                 return [
                     ...text([
                         ...(stopped ? [`STOPPED: ${stopped}`] : []),
@@ -973,7 +995,7 @@ export function createTools(call: Call): Tool[] {
         },
         {
             name: 'control',
-            description: 'Click the green flag (start) or the stop button, or pause and resume the project. Starting begins from the top and resets the timer, so only do it when the user expects that.',
+            description: 'Press the buttons of the user\'s own stage: green flag (start), stop, pause, resume. Only when the user asks for it: they may be watching or trying something. To test, use play.',
             inputSchema: object({ action: { type: 'string', enum: ['start', 'stop', 'pause', 'resume'] } }, ['action']),
             async run({ action }) {
                 await call('control', { action });

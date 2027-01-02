@@ -533,7 +533,7 @@ try {
     const place = await canvasPlace();
 
     const seen = async (costume) => {
-      const result = await mcp.tool('play', {start: true, watch: [`${sprite}.costume`], steps: [{key: 'm'}, {until: `${sprite}.costume = ${costume}`}]});
+      const result = await mcp.tool('play', {where: 'editor', start: true, watch: [`${sprite}.costume`], steps: [{key: 'm'}, {until: `${sprite}.costume = ${costume}`}]});
       assert.equal(timeline(result).at(-1)[`${sprite}.costume`], costume);
       assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
     };
@@ -582,7 +582,7 @@ try {
       {code: 'whenKeyPressed("space", () => {\n  changeVariableBy(vars.jumps, 1);\n});'}
     ]});
     assert.ok(scripts.ok, scripts.text);
-    const result = await mcp.tool('play', {
+    const result = await mcp.tool('play', {where: 'editor', 
       start: true,
       watch: ['clicks', 'jumps', 'Button.x'],
       every: 50,
@@ -606,8 +606,49 @@ try {
     return `${seen.length} samples, x ${seen[0]['Button.x']} -> ${last['Button.x']}, ${engine}`;
   });
 
+  await step('tests run in the background while the user plays, with the latest edits', async () => {
+    assert.ok((await mcp.tool('control', {action: 'start'})).ok);
+    const mine = async () => json(await mcp.tool('inspect', {names: ['clicks', 'Button.x', 'timer']})).values;
+    await until('the timer', async () => (await mine()).timer > 1);
+    const before = await mine();
+    const windows = () => app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().map((w) => w.isVisible()));
+    const result = await mcp.tool('play', {
+      start: true, watch: ['clicks', 'Button.x', 'timer'],
+      steps: [{click: {sprite: 'Button'}}, {until: 'clicks >= 1'}, {keyDown: 'right'}, {wait: 2000}, {keyUp: 'right'}, {screenshot: true}]
+    });
+    const last = timeline(result).at(-1);
+    assert.equal(last.clicks, 1, result.text);
+    assert.equal(last['Button.x'], 120 + 2 * Math.round((last['Button.x'] - 120) / 2));
+    assert.ok(Math.abs(last['Button.x'] - 120) >= 230, 'two seconds are 120 frames here, whatever the computer does');
+    fs.writeFileSync(path.join(output, 'play-background.png'), Buffer.from(result.content.find((c) => c.type === 'image').data, 'base64'));
+    const after = await mine();
+    assert.equal(after.clicks, before.clicks);
+    assert.equal(after['Button.x'], before['Button.x']);
+    assert.ok(after.timer > before.timer, 'the user\'s stage went on');
+    assert.deepEqual((await windows()).filter(Boolean).length, 1, 'nothing opened');
+
+    const change = await mcp.tool('edit_scripts', {sprite: 'Button', edits: [{code: 'whenKeyPressed("b", () => {\n  setVariableTo(vars.jumps, 77);\n});'}]});
+    assert.ok(change.ok, change.text);
+    const began = Date.now();
+    assert.equal(timeline(await mcp.tool('play', {start: true, watch: ['jumps'], steps: [{key: 'b'}, {until: 'jumps = 77'}]})).at(-1).jumps, 77);
+    const took = Date.now() - began;
+    assert.equal(timeline(await mcp.tool('play', {watch: ['jumps'], steps: [{wait: 50}]})).at(-1).jumps, 77, 'it goes on where it was');
+    const alone = await mcp.tool('play', {run: {sprite: 'Button', code: 'whenFlagClicked(() => {\n  changeVariableBy(vars.jumps, 1);\n});'}, set: {jumps: 9}, watch: ['jumps'], steps: [{wait: 100}]});
+    assert.equal(timeline(alone).at(-1).jumps, 10);
+    assert.equal(json(await mcp.tool('inspect', {where: 'test', names: ['jumps']})).values.jumps, 10);
+    assert.ok((await mcp.tool('see_stage', {where: 'test'})).ok);
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+
+    const taken = mcp.tool('play', {where: 'editor', start: true, steps: [{wait: 5000}]});
+    await sleep(700);
+    await page.locator('[class*="stop-all_stop-all"]').first().click();
+    assert.match((await taken).text, /STOPPED: The user clicked stop/);
+    return `edit to result ${took} ms; ${result.text.match(/"frameMs":\{[^}]*\}/)[0]}`;
+  });
+
   await step('paused, the project stands still and can still be looked at', async () => {
-    timeline(await mcp.tool('play', {steps: [{keyDown: 'right'}, {wait: 100}, {pause: true}]}));
+    timeline(await mcp.tool('play', {where: 'editor', steps: [{keyDown: 'right'}, {wait: 100}, {pause: true}]}));
     const one = json(await mcp.tool('inspect', {names: ['Button.x', 'timer']}));
     assert.equal(one.paused, true);
     assert.deepEqual(one.keysDown, []);
@@ -622,7 +663,7 @@ try {
   await step('play works while the window is out of sight', async () => {
     await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].hide());
     await sleep(500);
-    const seen = timeline(await mcp.tool('play', {start: true, watch: ['jumps'], steps: [{key: 'space'}, {until: 'jumps = 1'}, {screenshot: true}]}));
+    const seen = timeline(await mcp.tool('play', {where: 'editor', start: true, watch: ['jumps'], steps: [{key: 'space'}, {until: 'jumps = 1'}, {screenshot: true}]}));
     await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].show());
     assert.equal(seen.at(-1).jumps, 1);
     assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
@@ -747,7 +788,7 @@ try {
     await until('the debugger blocks', async () => (await canvasText()).includes('breakpoint'));
     await sleep(1000);
     screenshot('10-debugger-blocks');
-    timeline(await mcp.tool('play', {start: true, steps: [{key: 'd'}, {wait: 300}]}));
+    timeline(await mcp.tool('play', {where: 'editor', start: true, steps: [{key: 'd'}, {wait: 300}]}));
     assert.equal((await state()).paused, true, 'the breakpoint paused it');
     await sleep(1000);
     screenshot('10-debugger-window');
@@ -1123,13 +1164,13 @@ try {
     const script = await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenFlagClicked(() => {\n  setVariableTo(vars.clicks, block("e2ecalc_times", { inputs: { "N": 21 } }));\n});'}]});
     assert.ok(script.ok, script.text);
     await until('the extension block', async () => (await canvasText()).includes('scale'));
-    timeline(await mcp.tool('play', {start: true, watch: ['clicks'], steps: [{until: 'clicks = 42', timeout: 8000}]}));
+    timeline(await mcp.tool('play', {where: 'editor', start: true, watch: ['clicks'], steps: [{until: 'clicks = 42', timeout: 8000}]}));
     write('multiply', 3);
     const updated = await load(true);
     assert.ok(updated.ok, updated.text);
     assert.match(updated.text, /Updated E2E Calc/);
     await until('the new text of the block', async () => (await canvasText()).includes('multiply'));
-    timeline(await mcp.tool('play', {start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
+    timeline(await mcp.tool('play', {where: 'editor', start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
     const categories = await page.evaluate(() => [...document.querySelectorAll('.scratchCategoryMenuItemLabel')].map((e) => e.textContent).filter((t) => t === 'E2E Calc').length);
     assert.equal(categories, 1);
     await sleep(1000);
@@ -1188,7 +1229,7 @@ try {
     assert.equal(now.file, 'saved.sb3', 'still the same file');
     assert.equal(now.unsaved, true);
     assert.equal(now.editing, sprite);
-    timeline(await mcp.tool('play', {start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
+    timeline(await mcp.tool('play', {where: 'editor', start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
     assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
 
     // And back again, by hand this time.

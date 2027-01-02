@@ -131,6 +131,29 @@ module.exports = [
     {
         ...base,
         output: {
+            path: path.resolve(__dirname, 'dist-renderer-webpack/editor/tester'),
+            filename: 'index.js',
+            clean: true
+        },
+        entry: './src-renderer-webpack/editor/tester/index.js',
+        plugins: [
+            new DefinePlugin({
+                'process.env.DEBUG': Boolean(process.env.DEBUG)
+            }),
+            new CopyWebpackPlugin({
+                patterns: [
+                    {
+                        context: 'src-renderer-webpack/editor/tester/',
+                        from: '*.html'
+                    }
+                ]
+            })
+        ]
+    },
+
+    {
+        ...base,
+        output: {
             path: path.resolve(__dirname, 'dist-renderer-webpack/editor/addons'),
             filename: 'index.js',
             clean: true
