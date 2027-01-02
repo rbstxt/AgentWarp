@@ -54,7 +54,8 @@ export function connect(file = process.env.AGENTWARP_LIVE_FILE ?? join(homedir()
             throw new LiveError(reply.error.code, reply.error.message, reply.error.data);
         }
         window = reply.window;
-        session = reply.result?.session ?? session;
+        // Background tests run in a copy with a session of its own.
+        if (method !== 'test') session = reply.result?.session ?? session;
         return reply.result;
     };
 }

@@ -20,6 +20,7 @@ import {workspaceMethods} from './live-workspace.mjs';
 import {settingsMethods} from './live-settings.mjs';
 import {extensionMethods} from './live-extensions.mjs';
 import {debugMethods} from './live-debug.mjs';
+import {copyMethods} from './live-copy.mjs';
 import {assetMethods} from './live-assets.mjs';
 
 export {LiveError, hash, reachable, scriptRev};
@@ -103,6 +104,7 @@ export class LiveEditor {
    * @param {{get: () => string, set: (name: string) => void}} [options.username]
    * @param {object} [options.versions] Saving and earlier versions (see versions.js)
    * @param {number} [options.busyTimeout] How long to wait for the human to finish a drag, in ms
+   * @param {number} [options.maxPlay] Longest play(), in ms of the project
    */
   constructor (options) {
     this.vm = options.vm;
@@ -112,6 +114,7 @@ export class LiveEditor {
     this.getTitle = options.getTitle || (() => '');
     this.onJournal = options.onJournal || (() => {});
     this.busyTimeout = options.busyTimeout === undefined ? 8000 : options.busyTimeout;
+    this.maxPlay = options.maxPlay || MAX_PLAY;
     this.pauser = options.pauser || null;
     this.versions = options.versions || null;
     this.monitorView = options.monitorView || {size: () => null, settle: async () => {}, move: () => {}};
@@ -134,6 +137,8 @@ export class LiveEditor {
       this.problems = this.problems.slice(-20);
     });
     this._watchDebugger();
+    this._watchChanges();
+    this._watchButtons();
     this.newSession();
     this.queue = Promise.resolve();
     this.vm.runtime.on('PROJECT_LOADED', () => {
@@ -179,6 +184,7 @@ export class LiveEditor {
       play: () => this.play(params),
       control: () => this.control(params),
       stageImage: () => this.stageImage(),
+      copy: () => this.copy(params),
       arrange: () => this.arrange(params),
       monitors: () => this.monitors(),
       setMonitors: () => this.setMonitors(params),
@@ -987,12 +993,27 @@ export class LiveEditor {
     return !!(this.pauser && this.pauser.isPaused());
   }
 
+  /** The green flag and the stop button, to tell the user's clicks from the project's own "stop all". */
+  _watchButtons () {
+    this.onPress = null;
+    const {vm} = this;
+    this.press = {};
+    for (const [method, what] of [['greenFlag', 'clicked the green flag'], ['stopAll', 'clicked stop']]) {
+      const original = vm[method].bind(vm);
+      this.press[method] = original;
+      vm[method] = (...args) => {
+        if (this.onPress) this.onPress(what);
+        return original(...args);
+      };
+    }
+  }
+
   control ({action}) {
     if (action === 'start') {
       if (this._paused()) this.pauser.setPaused(false);
-      this.vm.greenFlag();
+      this.press.greenFlag();
     } else if (action === 'stop') {
-      this.vm.stopAll();
+      this.press.stopAll();
     } else if (action === 'pause' || action === 'resume') {
       if (!this.pauser) throw new LiveError('no-pause', 'Pausing is not available.');
       this.pauser.setPaused(action === 'pause');
@@ -1114,7 +1135,37 @@ export class LiveEditor {
    * Use the project like a person: a list of key presses, clicks and waits, with values recorded on the way.
    * Everything pressed is released at the end, also when a step fails.
    */
-  async play ({start, steps = [], watch = [], every}) {
+  /** Give variables and lists a value before a test. {"31": 0.7} changes single items of a list. */
+  _setValues (values) {
+    const plan = Object.entries(values).map(([name, value]) => {
+      const isList = Array.isArray(value) || (!!value && typeof value === 'object');
+      const found = this._findVariable(name, isList);
+      if (!found) throw new LiveError('no-value', `There is no ${isList ? 'list' : 'variable'} called ${JSON.stringify(name)}.`);
+      return [found.variable, value];
+    });
+    for (const [variable, value] of plan) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        variable.value = Array.isArray(value) ? [...value] : value;
+        continue;
+      }
+      const items = [...variable.value];
+      for (const [index, item] of Object.entries(value)) {
+        const i = Number(index);
+        if (!Number.isInteger(i) || i < 1 || i > 200000) throw new LiveError('bad-value', `${index} is not the number of a list item.`);
+        while (items.length < i) items.push('');
+        items[i - 1] = item;
+      }
+      variable.value = items;
+    }
+  }
+
+  /**
+   * @param {object} params
+   * @param {boolean} [params.start] Click the green flag first
+   * @param {string} [params.script] Start the script with this first block instead
+   * @param {object} [params.set] Values for variables and lists before that
+   */
+  async play ({start, script, set, steps = [], watch = [], every}) {
     const {vm, session} = this;
     const {runtime} = vm;
     if (!Array.isArray(steps) || steps.length > 100) throw new LiveError('bad-step', 'steps must be a list of at most 100 steps.');
@@ -1140,13 +1191,18 @@ export class LiveEditor {
     if (plan.filter((p) => p.kind === 'screenshot').length > MAX_SCREENSHOTS) throw new LiveError('bad-step', `At most ${MAX_SCREENSHOTS} screenshots at a time.`);
     if (this._paused() && !start) throw new LiveError('paused', 'The project is paused. Resume it first (control).');
 
+    if (set) this._setValues(set);
+
     let frames = 0;
     const onFrame = () => { frames++; };
     runtime.on('AFTER_EXECUTE', onFrame);
+    // On the user's own stage, whatever they press comes first.
+    let taken = null;
+    this.onPress = (button) => { taken = taken || button; };
     const keysDown = new Set();
     let mouse = null;
     let begin = Date.now();
-    const end = begin + MAX_PLAY;
+    const end = begin + this.maxPlay;
     const timeline = [];
     const screenshots = [];
     let stopped = null;
@@ -1160,7 +1216,8 @@ export class LiveEditor {
     };
     const guard = () => {
       if (this.session !== session) throw new LiveError('project-changed', 'Another project was opened while this was running.');
-      if (Date.now() > end) throw new LiveError('too-long', `This took longer than ${MAX_PLAY / 1000} seconds. Split it into several calls.`);
+      if (taken) throw new LiveError('taken', `The user ${taken} meanwhile, so this was ended. These values are not a test result.`);
+      if (Date.now() > end) throw new LiveError('too-long', `This took longer than ${this.maxPlay / 1000} seconds. Split it into several calls.`);
     };
     /** Wait until `done`, or `ms` at most, taking samples. */
     const pass = async (ms, done = () => false) => {
@@ -1193,12 +1250,18 @@ export class LiveEditor {
     };
 
     try {
-      if (start) {
-        this.control({action: 'start'});
+      if (start || script) {
+        if (script) {
+          const target = runtime.targets.find((t) => t.isOriginal && t.blocks.getBlock(script));
+          if (!target) throw new LiveError('no-script', 'The script to start is not there.');
+          runtime.toggleScript(script, {target, stackClick: false});
+        } else {
+          this.control({action: 'start'});
+        }
         await pass(8000, () => this._running());
         begin = Date.now();
         frames = 0;
-        record('green flag');
+        record(script ? 'started the script' : 'green flag');
       } else {
         record();
       }
@@ -1247,6 +1310,7 @@ export class LiveEditor {
       stopped = error.message;
     } finally {
       runtime.off('AFTER_EXECUTE', onFrame);
+      this.onPress = null;
       if (this.session === session) {
         for (const key of [...keysDown]) post(key, false);
         if (mouse && mouse.down) this._postMouse(...mouse.at, false);
@@ -1275,4 +1339,4 @@ export class LiveEditor {
   }
 }
 
-Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods, assetMethods);
+Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods, assetMethods, copyMethods);

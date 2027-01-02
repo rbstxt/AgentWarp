@@ -403,7 +403,7 @@ test('play: keys, clicks, conditions and values over time', async () => {
     ] }).catch((e: any) => { throw new Error(describeError(e)); });
     const stop = running(p);
     try {
-        const out = await p.use('play', { start: true, watch: ['score', 'Sprite1.x', 'Sprite1.y'], every: 20, steps: [
+        const out = await p.use('play', { where: 'editor', start: true, watch: ['score', 'Sprite1.x', 'Sprite1.y'], every: 20, steps: [
             { key: 'space' }, { until: 'score >= 1' }, { key: 'right', hold: 100 }, { wait: 60 }, { click: { x: -100, y: 50 } },
         ] });
         assert.doesNotMatch(out, /STOPPED/);
@@ -415,7 +415,7 @@ test('play: keys, clicks, conditions and values over time', async () => {
         assert.ok(Math.abs(t.at(-1)['Sprite1.x'] + 100) < 1 && Math.abs(t.at(-1)['Sprite1.y'] - 50) < 1, JSON.stringify(t.at(-1)));
         assert.equal(p.vm.runtime.ioDevices.mouse.getIsDown(), false);
 
-        const failed = await p.use('play', { steps: [{ keyDown: 'right' }, { until: 'score > 99', timeout: 100 }, { key: 'space' }] });
+        const failed = await p.use('play', { where: 'editor', steps: [{ keyDown: 'right' }, { until: 'score > 99', timeout: 100 }, { key: 'space' }] });
         assert.match(failed, /STOPPED: "score > 99"/);
         assert.deepEqual(p.vm.runtime.ioDevices.keyboard._keysPressed, [], 'nothing stays pressed');
         const state = JSON.parse(await p.use('inspect'));
@@ -433,7 +433,7 @@ test('play checks every step before it touches anything', async () => {
         [{ steps: [{ key: 'hyper' }] }, /no key called/],
         [{ steps: [{ until: 'nothing > 1' }] }, /Nothing is called "nothing"/],
         [{ steps: [], watch: ['Sprite1.speed'] }, /Nothing is called/],
-    ] as const) await assert.rejects(p.use('play', args), message);
+    ] as const) await assert.rejects(p.use('play', { where: 'editor', ...args }), message);
     assert.equal(p.vm.runtime.ioDevices.keyboard.getLastKeyPressed(), '');
 });
 
@@ -442,7 +442,7 @@ test('play answers a question, and stops when there is none', async () => {
     await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  askAndWait("name?");\n  say(answer());\n});' }] }).catch((e: any) => { throw new Error(describeError(e)); });
     const stop = running(p);
     try {
-        const out = await p.use('play', { start: true, steps: [{ wait: 50 }, { answer: 'cat' }, { wait: 50 }, { answer: 'again' }] });
+        const out = await p.use('play', { where: 'editor', start: true, steps: [{ wait: 50 }, { answer: 'cat' }, { wait: 50 }, { answer: 'again' }] });
         assert.match(out, /STOPPED: The project is not asking/);
         assert.equal(p.vm.runtime.getOpcodeFunction('sensing_answer')(), 'cat');
     } finally {

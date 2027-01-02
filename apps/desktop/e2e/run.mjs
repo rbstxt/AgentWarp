@@ -95,7 +95,7 @@ const typeInT3 = (text) => app.evaluate(({webContents, session}, value) => {
   view.focus();
   return view.insertText(value);
 }, text);
-const t3Visible = () => app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].contentView.children.some((v) => v.webContents && v.webContents !== BrowserWindow.getAllWindows()[0].webContents && v.getVisible()));
+const t3Visible = () => app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).contentView.children.some((v) => v.webContents && v.webContents !== BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).webContents && v.getVisible()));
 const state = async () => {
   const result = await mcp.tool('get_state');
   assert.ok(result.ok, result.text);
@@ -112,7 +112,7 @@ const read = async (sprite) => parseScripts((await mcp.tool('read_scripts', {spr
 
 try {
   await app.evaluate(({BrowserWindow, dialog}) => {
-    BrowserWindow.getAllWindows()[0].setBounds({x: 0, y: 0, width: 1440, height: 900});
+    BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setBounds({x: 0, y: 0, width: 1440, height: 900});
     // Native dialogs cannot be clicked from here: answer with the first button.
     globalThis.dialogs = [];
     dialog.showMessageBox = async (window, options) => {
@@ -181,7 +181,7 @@ try {
 
   await step('the T3 view moves together with the window while it is resized', async () => {
     const gaps = await app.evaluate(async ({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       const view = window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents && v.getVisible());
       const gap = () => {
         const [width, height] = window.getContentSize();
@@ -206,7 +206,7 @@ try {
     assert.deepEqual([...new Set(gaps)], [gaps[0]]);
     const host = await box('[data-agentwarp-host]');
     const bounds = await app.evaluate(({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents && v.getVisible()).getBounds();
     });
     for (const key of ['x', 'y', 'width', 'height']) assert.ok(Math.abs(host[key] - bounds[key]) <= 1, JSON.stringify({host, bounds}));
@@ -533,7 +533,7 @@ try {
     const place = await canvasPlace();
 
     const seen = async (costume) => {
-      const result = await mcp.tool('play', {start: true, watch: [`${sprite}.costume`], steps: [{key: 'm'}, {until: `${sprite}.costume = ${costume}`}]});
+      const result = await mcp.tool('play', {where: 'editor', start: true, watch: [`${sprite}.costume`], steps: [{key: 'm'}, {until: `${sprite}.costume = ${costume}`}]});
       assert.equal(timeline(result).at(-1)[`${sprite}.costume`], costume);
       assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
     };
@@ -582,7 +582,7 @@ try {
       {code: 'whenKeyPressed("space", () => {\n  changeVariableBy(vars.jumps, 1);\n});'}
     ]});
     assert.ok(scripts.ok, scripts.text);
-    const result = await mcp.tool('play', {
+    const result = await mcp.tool('play', {where: 'editor', 
       start: true,
       watch: ['clicks', 'jumps', 'Button.x'],
       every: 50,
@@ -606,8 +606,49 @@ try {
     return `${seen.length} samples, x ${seen[0]['Button.x']} -> ${last['Button.x']}, ${engine}`;
   });
 
+  await step('tests run in the background while the user plays, with the latest edits', async () => {
+    assert.ok((await mcp.tool('control', {action: 'start'})).ok);
+    const mine = async () => json(await mcp.tool('inspect', {names: ['clicks', 'Button.x', 'timer']})).values;
+    await until('the timer', async () => (await mine()).timer > 1);
+    const before = await mine();
+    const windows = () => app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().map((w) => w.isVisible()));
+    const result = await mcp.tool('play', {
+      start: true, watch: ['clicks', 'Button.x', 'timer'],
+      steps: [{click: {sprite: 'Button'}}, {until: 'clicks >= 1'}, {keyDown: 'right'}, {wait: 2000}, {keyUp: 'right'}, {screenshot: true}]
+    });
+    const last = timeline(result).at(-1);
+    assert.equal(last.clicks, 1, result.text);
+    // Two seconds at 30 FPS, and two pixels a frame, however busy the computer is.
+    assert.ok(Math.abs(last['Button.x'] - 120 - 120) <= 6, `${last['Button.x']}`);
+    fs.writeFileSync(path.join(output, 'play-background.png'), Buffer.from(result.content.find((c) => c.type === 'image').data, 'base64'));
+    const after = await mine();
+    assert.equal(after.clicks, before.clicks);
+    assert.equal(after['Button.x'], before['Button.x']);
+    assert.ok(after.timer > before.timer, 'the user\'s stage went on');
+    assert.deepEqual((await windows()).filter(Boolean).length, 1, 'nothing opened');
+
+    const change = await mcp.tool('edit_scripts', {sprite: 'Button', edits: [{code: 'whenKeyPressed("b", () => {\n  setVariableTo(vars.jumps, 77);\n});'}]});
+    assert.ok(change.ok, change.text);
+    const began = Date.now();
+    assert.equal(timeline(await mcp.tool('play', {start: true, watch: ['jumps'], steps: [{key: 'b'}, {until: 'jumps = 77'}]})).at(-1).jumps, 77);
+    const took = Date.now() - began;
+    assert.equal(timeline(await mcp.tool('play', {watch: ['jumps'], steps: [{wait: 50}]})).at(-1).jumps, 77, 'it goes on where it was');
+    const alone = await mcp.tool('play', {run: {sprite: 'Button', code: 'whenFlagClicked(() => {\n  changeVariableBy(vars.jumps, 1);\n});'}, set: {jumps: 9}, watch: ['jumps'], steps: [{wait: 100}]});
+    assert.equal(timeline(alone).at(-1).jumps, 10);
+    assert.equal(json(await mcp.tool('inspect', {where: 'test', names: ['jumps']})).values.jumps, 10);
+    assert.ok((await mcp.tool('see_stage', {where: 'test'})).ok);
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+
+    const taken = mcp.tool('play', {where: 'editor', start: true, steps: [{wait: 5000}]});
+    await sleep(700);
+    await page.locator('[class*="stop-all_stop-all"]').first().click();
+    assert.match((await taken).text, /STOPPED: The user clicked stop/);
+    return `edit to result ${took} ms; ${result.text.match(/"frameMs":\{[^}]*\}/)[0]}`;
+  });
+
   await step('paused, the project stands still and can still be looked at', async () => {
-    timeline(await mcp.tool('play', {steps: [{keyDown: 'right'}, {wait: 100}, {pause: true}]}));
+    timeline(await mcp.tool('play', {where: 'editor', steps: [{keyDown: 'right'}, {wait: 100}, {pause: true}]}));
     const one = json(await mcp.tool('inspect', {names: ['Button.x', 'timer']}));
     assert.equal(one.paused, true);
     assert.deepEqual(one.keysDown, []);
@@ -620,10 +661,10 @@ try {
   });
 
   await step('play works while the window is out of sight', async () => {
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].hide());
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).hide());
     await sleep(500);
-    const seen = timeline(await mcp.tool('play', {start: true, watch: ['jumps'], steps: [{key: 'space'}, {until: 'jumps = 1'}, {screenshot: true}]}));
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].show());
+    const seen = timeline(await mcp.tool('play', {where: 'editor', start: true, watch: ['jumps'], steps: [{key: 'space'}, {until: 'jumps = 1'}, {screenshot: true}]}));
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).show());
     assert.equal(seen.at(-1).jumps, 1);
     assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
   });
@@ -747,7 +788,7 @@ try {
     await until('the debugger blocks', async () => (await canvasText()).includes('breakpoint'));
     await sleep(1000);
     screenshot('10-debugger-blocks');
-    timeline(await mcp.tool('play', {start: true, steps: [{key: 'd'}, {wait: 300}]}));
+    timeline(await mcp.tool('play', {where: 'editor', start: true, steps: [{key: 'd'}, {wait: 300}]}));
     assert.equal((await state()).paused, true, 'the breakpoint paused it');
     await sleep(1000);
     screenshot('10-debugger-window');
@@ -781,7 +822,7 @@ try {
     const normal = await box('[data-agentwarp-host]');
     await page.click('[data-agentwarp-expand]');
     const viewBounds = () => app.evaluate(({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents)?.getBounds();
     });
     await until('the large view', async () => (await viewBounds()).width > 1200);
@@ -799,9 +840,9 @@ try {
     await page.keyboard.press('Escape');
     await page.mouse.click(700, 10);
     await until('T3 to come back', t3Visible);
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(1300, 800));
     await until('the smaller view', async () => Math.abs((await viewBounds()).width - (large.width - (window[0] - 1300))) <= 1);
-    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), window);
+    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(width, height), window);
     await until('the old size', async () => Math.abs((await viewBounds()).width - large.width) <= 1);
     await page.click('[data-agentwarp-expand]');
     await until('the normal view', async () => Math.abs((await viewBounds()).width - normal.width) <= 1);
@@ -822,7 +863,7 @@ try {
 
   await step('the T3 Code tab next to Sounds puts T3 in place of the code area, next to the stage and the sprites', async () => {
     const viewBounds = () => app.evaluate(({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents)?.getBounds();
     });
     const near = (a, b) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(a[key] - b[key]) <= 1);
@@ -874,9 +915,9 @@ try {
 
     // It moves with the window. (Resizing the window may scroll the workspace, with or without T3.)
     const window = await page.evaluate(() => [innerWidth, innerHeight]);
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(1300, 800));
     await until('the smaller view', async () => Math.abs((await viewBounds()).width - (area.width - (window[0] - 1300))) <= 1);
-    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), window);
+    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(width, height), window);
     await until('the old size', async () => near(await viewBounds(), area));
 
     // The costumes tab, the code tab and the tab under the stage each take it away again.
@@ -900,7 +941,7 @@ try {
 
   await step('T3 takes the place of the block palette, and its border can be dragged', async () => {
     const viewBounds = () => app.evaluate(({BrowserWindow}) => {
-      const window = BrowserWindow.getAllWindows()[0];
+      const window = BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/'));
       return window.contentView.children.find((v) => v.webContents && v.webContents !== window.webContents)?.getBounds();
     });
     const near = (a, b, by = 1) => ['x', 'y', 'width', 'height'].every((key) => Math.abs(a[key] - b[key]) <= by);
@@ -937,7 +978,7 @@ try {
 
     // The real pointer, which passes over the native view when T3 gets narrower.
     const pointer = (...args) => execFileSync('xdotool', args.map(String));
-    const origin = await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].getContentBounds());
+    const origin = await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).getContentBounds());
     const widths = [];
     const drag = async (to) => {
       const divider = await box('[data-agentwarp-divider]');
@@ -970,10 +1011,10 @@ try {
 
     // It keeps its width when the window is resized.
     const window = await page.evaluate(() => [innerWidth, innerHeight]);
-    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows()[0].setContentSize(1300, 800));
+    await app.evaluate(({BrowserWindow}) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(1300, 800));
     await until('the lower view', async () => (await page.evaluate(() => innerHeight)) === 800 && await atHost());
     assert.equal((await box(LEFT)).width, 380);
-    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), window);
+    await app.evaluate(({BrowserWindow}, [width, height]) => BrowserWindow.getAllWindows().find((w) => !w.webContents.getURL().includes('/tester/')).setContentSize(width, height), window);
     await until('the old size', async () => (await page.evaluate(() => innerHeight)) === window[1] && await atHost());
 
     // A block can be moved next to T3, and is deleted where the palette would delete it.
@@ -1123,13 +1164,13 @@ try {
     const script = await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenFlagClicked(() => {\n  setVariableTo(vars.clicks, block("e2ecalc_times", { inputs: { "N": 21 } }));\n});'}]});
     assert.ok(script.ok, script.text);
     await until('the extension block', async () => (await canvasText()).includes('scale'));
-    timeline(await mcp.tool('play', {start: true, watch: ['clicks'], steps: [{until: 'clicks = 42', timeout: 8000}]}));
+    timeline(await mcp.tool('play', {where: 'editor', start: true, watch: ['clicks'], steps: [{until: 'clicks = 42', timeout: 8000}]}));
     write('multiply', 3);
     const updated = await load(true);
     assert.ok(updated.ok, updated.text);
     assert.match(updated.text, /Updated E2E Calc/);
     await until('the new text of the block', async () => (await canvasText()).includes('multiply'));
-    timeline(await mcp.tool('play', {start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
+    timeline(await mcp.tool('play', {where: 'editor', start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
     const categories = await page.evaluate(() => [...document.querySelectorAll('.scratchCategoryMenuItemLabel')].map((e) => e.textContent).filter((t) => t === 'E2E Calc').length);
     assert.equal(categories, 1);
     await sleep(1000);
@@ -1188,7 +1229,7 @@ try {
     assert.equal(now.file, 'saved.sb3', 'still the same file');
     assert.equal(now.unsaved, true);
     assert.equal(now.editing, sprite);
-    timeline(await mcp.tool('play', {start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
+    timeline(await mcp.tool('play', {where: 'editor', start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
     assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
 
     // And back again, by hand this time.

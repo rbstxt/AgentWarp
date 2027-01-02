@@ -12,11 +12,19 @@ const os = require('os');
 const path = require('path');
 const {app} = require('electron');
 const settings = require('./settings');
+const Tester = require('./tester');
 
 const MAX_BODY = 32 * 1024 * 1024;
 const CALL_TIMEOUT = 30000;
 const METHODS = new Set(['state', 'snapshot', 'costume', 'apply', 'writeCostume', 'createVariable', 'undo', 'control', 'stageImage', 'addBitmap', 'stageAsset', 'editAssets', 'createSprite', 'inspect', 'play',
   'arrange', 'monitors', 'setMonitors', 'settings', 'setSettings', 'extensions', 'loadExtension', 'debug', 'versions', 'keepVersion', 'restoreVersion', 'saveFile']);
+
+/** What the background copy of a project can be asked for. */
+const TEST_METHODS = new Set(['play', 'stageImage', 'inspect']);
+/** After these, a test is likely to follow. */
+const EDIT_METHODS = new Set(['apply', 'writeCostume', 'editAssets', 'createSprite']);
+/** @type {WeakMap<object, Tester>} By editor window */
+const testers = new WeakMap();
 
 const discoveryFile = () => process.env.AGENTWARP_LIVE_FILE || path.join(os.homedir(), '.config', 'agentwarp', 'live.json');
 
@@ -40,8 +48,14 @@ const callWindow = (editor, method, params) => new Promise((resolve) => {
   editor.window.webContents.send('agentwarp-live-call', {id, method, params});
 });
 
+const testerOf = (editor) => {
+  if (!testers.has(editor)) testers.set(editor, new Tester());
+  return testers.get(editor);
+};
+
 const handle = async ({method, params = {}, window: windowId}) => {
-  if (!METHODS.has(method)) return {error: {code: 'unknown-method', message: `unknown method ${method}`}};
+  const isTest = method === 'test' && TEST_METHODS.has(params.method);
+  if (!METHODS.has(method) && !isTest) return {error: {code: 'unknown-method', message: `unknown method ${method}`}};
   const editor = windowId ? windows.find((w) => w.window.id === windowId) : windows[0];
   if (!editor) {
     return {error: windowId ?
@@ -49,7 +63,11 @@ const handle = async ({method, params = {}, window: windowId}) => {
       {code: 'no-window', message: 'No project is open in AgentWarp.'}};
   }
   if (LIVE_METHODS.has(method)) keepAwake(editor);
+  const {session} = params;
+  const copy = (known) => callWindow(editor, 'copy', {...known, session});
+  if (isTest) return {...await testerOf(editor).call(params.method, params.params || {}, !!params.fresh, copy), window: editor.window.id};
   const reply = await callWindow(editor, method, params);
+  if (EDIT_METHODS.has(method) && !reply.error) testerOf(editor).prepare(copy);
   return {...reply, window: editor.window.id};
 };
 
@@ -137,6 +155,7 @@ const addWindow = (editor) => {
   editor.window.on('closed', () => {
     const index = windows.indexOf(editor);
     if (index !== -1) windows.splice(index, 1);
+    if (testers.has(editor)) testers.get(editor).close();
     for (const call of [...pending.values()]) {
       if (call.editor === editor) call.finish({error: {code: 'project-changed', message: 'The editor window was closed.'}});
     }

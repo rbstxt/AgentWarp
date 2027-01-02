@@ -405,7 +405,8 @@ const createLegacyFileProtocolHandler = (metadata) => {
   };
 };
 
-app.whenReady().then(() => {
+/** @param {Electron.Protocol} protocol */
+const handleIn = (protocol) => {
   for (const [scheme, metadata] of Object.entries(FILE_SCHEMES)) {
     // Electron 22 (used by Windows 7/8/8.1 build) does not support protocol.handle() or new Response()
     if (protocol.handle) {
@@ -418,4 +419,11 @@ app.whenReady().then(() => {
       }
     }
   }
-});
+};
+
+app.whenReady().then(() => handleIn(protocol));
+
+/** @param {Electron.Session} session A session other than the default one */
+const handleProtocolsIn = (session) => handleIn(session.protocol);
+
+module.exports = {handleProtocolsIn};
