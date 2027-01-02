@@ -747,6 +747,114 @@ try {
     return `X ${places.join(' and ')}`;
   });
 
+  await step('costumes that share an SVG look exactly like alone, and the stage keeps them', async () => {
+    const result = await page.evaluate(async () => {
+      const {renderer} = window.vm;
+      const shapes = Array.from({length: 40}, (_, i) => [
+        `<path d="M${i % 7}.3 5L70 ${10 + i}L20 ${60 - i}Z" fill="hsl(${i * 9} 80% 50%)" stroke="#123" stroke-width="2.5"/>`,
+        `<defs><linearGradient id="g"><stop offset="0" stop-color="hsl(${i * 9} 90% 50%)"/><stop offset="1" stop-color="#fff"/></linearGradient></defs><circle id="c" cx="40" cy="40" r="${10 + i / 2}" fill="url(#g)"/>`,
+        `<rect x="-20" y="-20" width="140" height="${30 + i}" fill="hsl(${i * 9} 80% 40%)" opacity="0.7"/>`,
+        `<defs><circle id="c" r="9"/></defs><use xlink:href="#c" x="${20 + i}" y="30" fill="hsl(${i * 9} 80% 50%)"/>`
+      ][i % 4]);
+      const texts = shapes.map((shape) => `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="80" height="80" viewBox="0 0 80 80">${shape}</svg>`);
+      const skins = texts.map((text) => renderer._allSkins[renderer.createSVGSkin(text, [40, 40])]);
+      while (skins.some((skin) => skin.isLoading())) await new Promise((resolve) => setTimeout(resolve, 10));
+      const shared = new Set(skins.map((skin) => skin._svgImage._image)).size;
+      const context = () => document.createElement('canvas').getContext('2d', {willReadFrequently: true});
+      const [one, other] = [context(), context()];
+      let different = 0;
+      for (const [index, skin] of skins.entries()) {
+        const image = new Image();
+        image.src = `data:image/svg+xml;utf8,${encodeURIComponent(texts[index])}`;
+        await image.decode();
+        for (const scale of [0.5, 1, 4]) {
+          const size = 80 * scale;
+          skin._drawImage(one, scale, 0, 0, size, size);
+          other.canvas.width = other.canvas.height = size;
+          other.setTransform(scale, 0, 0, scale, 0, 0);
+          other.drawImage(image, 0, 0);
+          const [a, b] = [one, other].map((c) => c.getImageData(0, 0, size, size).data);
+          if (!a.some((value) => value !== 0) || a.some((value, i) => value !== b[i])) different++;
+        }
+      }
+      for (const skin of skins) renderer.destroySkin(skin._id);
+      return {shared, different};
+    });
+    assert.ok(result.shared < 8, `${result.shared} images for 40 costumes`);
+    assert.equal(result.different, 0);
+  });
+
+  await step('the scripts of a sprite come back as they were, and as they would be drawn anew', async () => {
+    const result = await page.evaluate(async () => {
+      const {vm, ScratchBlocks, agentwarpKept: kept} = window;
+      const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+      const {fewest} = kept;
+      kept.fewest = 1;
+      const workspace = ScratchBlocks.getMainWorkspace();
+      const home = vm.editingTarget;
+      const sprites = vm.runtime.targets.filter((t) => t.isOriginal);
+      const main = sprites.reduce((a, b) => (Object.keys(b.blocks._blocks).length > Object.keys(a.blocks._blocks).length ? b : a));
+      const other = sprites.find((t) => t !== main);
+      const look = () => JSON.stringify([
+        [...workspace.getCanvas().children].map((g) => g.outerHTML.replace(/ ?blocklyCulled/g, '').replace(/ class=""| style=""/g, '')).sort(),
+        ScratchBlocks.Xml.domToText(ScratchBlocks.Xml.workspaceToDom(workspace)),
+        workspace.connectionDBList.map((db) => db && db.connections_.map((c) => [c.sourceBlock_.id, Math.round(c.x_), Math.round(c.y_)].join()).sort()),
+        workspace.getAllVariables().map((v) => v.getId()).sort()
+      ]);
+      const go = async (target) => {
+        vm.setEditingTarget(target.id);
+        await wait(300);
+      };
+      const redraw = async () => {
+        vm.emitWorkspaceUpdate();
+        await wait(300);
+      };
+      const out = {};
+      await go(main);
+      await redraw();
+      const fresh = look();
+      await go(other);
+      out.kept = kept.kept.has(main.id);
+      await go(main);
+      out.same = look() === fresh;
+      out.canvases = document.querySelectorAll('.blocklySvg > .blocklyWorkspace > .blocklyBlockCanvas').length;
+      // The user moves a script, goes away and comes back.
+      const block = workspace.getTopBlocks(true)[0];
+      const {id} = block;
+      block.moveBy(40, 30);
+      await wait(300);
+      const moved = look();
+      await go(other);
+      await go(main);
+      out.edited = look() === moved && moved !== fresh;
+      workspace.getBlockById(id).moveBy(-40, -30);
+      await wait(300);
+      // Someone else changes the script meanwhile.
+      await go(other);
+      main.blocks._blocks[id].x += 100;
+      main.blocks.resetCache();
+      await go(main);
+      out.changed = look() !== fresh && Math.round(workspace.getBlockById(id).getRelativeToSurfaceXY().x) === Math.round(main.blocks._blocks[id].x);
+      main.blocks._blocks[id].x -= 100;
+      main.blocks.resetCache();
+      // Made ahead, without having been on the screen.
+      await go(other);
+      const stage = vm.runtime.getTargetForStage();
+      stage.createVariable('unused message', 'unused message', 'broadcast_msg');
+      kept.clear();
+      kept.lastInput = -Infinity;
+      kept._plan();
+      for (let i = 0; i < 50 && !kept.kept.get(main.id)?.done; i++) await wait(100);
+      out.ahead = !!kept.kept.get(main.id)?.done && !!stage.variables['unused message'];
+      await go(main);
+      out.aheadSame = look() === fresh;
+      kept.fewest = fewest;
+      await go(home);
+      return out;
+    });
+    assert.deepEqual(result, {kept: true, same: true, canvases: 1, edited: true, changed: true, ahead: true, aheadSame: true});
+  });
+
   await step('paused, the project stands still and can still be looked at', async () => {
     timeline(await mcp.tool('play', {where: 'editor', steps: [{keyDown: 'right'}, {wait: 100}, {pause: true}]}));
     const one = json(await mcp.tool('inspect', {names: ['Button.x', 'timer']}));

@@ -9,6 +9,8 @@ import {getIsShowingProject} from 'scratch-gui/src/reducers/project-state';
 import {setUsername, setUsernameInvalid} from 'scratch-gui/src/reducers/tw';
 import sb3 from 'scratch-vm/src/serialization/sb3';
 import catalog from '../../../../../../packages/core/catalog/blocks.json';
+import {fixNeighbours} from '../fast/blockly.mjs';
+import {KeptBlocks} from '../fast/kept-blocks.mjs';
 import {LiveEditor} from './live-core.mjs';
 import installPane from './pane';
 import makeVersions from './versions';
@@ -109,9 +111,27 @@ const start = (store) => {
   ));
 };
 
+/** Large projects: see ../fast. The blocks come later than the rest of the editor. */
+const speedUp = (vm) => {
+  const Blockly = getBlockly();
+  if (!Blockly || !getWorkspace()) {
+    setTimeout(() => speedUp(vm), 50);
+    return;
+  }
+  fixNeighbours(Blockly);
+  const kept = new KeptBlocks({vm, Blockly, getWorkspace});
+  // Many addons change how blocks look.
+  for (const type of ['setting-changed', 'addon-changed']) AddonSettings.addEventListener(type, () => kept.clear());
+  window.agentwarpKept = kept; // for e2e/run.mjs
+};
+
 const waitForStore = () => {
   const store = AddonHooks.appStateStore;
-  if (store && store.getState().scratchGui && store.getState().scratchGui.vm) start(store);
-  else setTimeout(waitForStore, 50);
+  if (store && store.getState().scratchGui && store.getState().scratchGui.vm) {
+    start(store);
+    speedUp(store.getState().scratchGui.vm);
+  } else {
+    setTimeout(waitForStore, 50);
+  }
 };
 waitForStore();

@@ -14,6 +14,14 @@
 // code, the workspace is moved so far to the right that its palette is out of sight behind T3, and
 // starts where T3 ends.
 import styles from './pane.css';
+import {finder} from '../fast/find.mjs';
+
+const findTabs = finder('gui_tab-list');
+const findBlocks = finder('gui_blocks-wrapper');
+const findExtensions = finder('gui_extension-button-container');
+const findWrapper = finder('gui_target-wrapper');
+const findDropDown = finder('blocklyDropDownDiv');
+const findWidget = finder('blocklyWidgetDiv');
 
 const STORAGE_KEY = 'agentwarp:pane';
 const LEFT_KEY = 'agentwarp:left';
@@ -270,7 +278,7 @@ export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo, onVers
 
   /** Keep the tab in the list, looking like the ones around it. */
   const placeMainTab = () => {
-    const list = document.querySelector('ul[class*="gui_tab-list"]');
+    const list = findTabs();
     if (!list || list.children.length < 3) return null;
     if (mainTab.parentNode !== list) {
       list.insertBefore(mainTab, list.children[3] || null);
@@ -339,7 +347,8 @@ export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo, onVers
   /** A native view covers everything, so step aside for modals, menus and the full screen stage. */
   const isCovered = (rect) => {
     // Menus of blocks open next to the block, anywhere.
-    for (const element of document.querySelectorAll('.blocklyDropDownDiv, .blocklyWidgetDiv')) {
+    for (const element of [findDropDown(), findWidget()]) {
+      if (!element) continue;
       const other = element.getBoundingClientRect();
       if (
         other.width > 0 && other.height > 0 && getComputedStyle(element).visibility !== 'hidden' &&
@@ -380,12 +389,12 @@ export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo, onVers
   let lastShift = '';
   /** Put T3 or the button that brings it where the palette is. */
   const placeLeft = (where) => {
-    const blocks = document.querySelector('[class*="gui_blocks-wrapper"]');
+    const blocks = findBlocks();
     const workspace = getWorkspace();
     const {body} = document;
     const rtl = isRtl();
     if (blocks && !rtl) {
-      const extensions = blocks.parentNode.querySelector('[class*="gui_extension-button-container"]');
+      const extensions = findExtensions();
       if (toT3.parentNode !== blocks) blocks.appendChild(toT3);
       if (extensions && extensions.offsetHeight) body.style.setProperty('--aw-extensions', `${extensions.offsetHeight}px`);
     } else {
@@ -416,7 +425,7 @@ export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo, onVers
   };
 
   const update = () => {
-    const wrapper = document.querySelector('[class*="gui_target-wrapper"]');
+    const wrapper = findWrapper();
     const list = wrapper && placeMainTab();
     if (main && !list) main = false;
     const where = place();
@@ -494,7 +503,8 @@ export default ({getLocale, isRtl, getWorkspace, resizeWorkspace, onUndo, onVers
   for (const type of ['mousedown', 'click']) document.addEventListener(type, () => requestAnimationFrame(() => update()), true);
   // Catches what no event reports: modals opening over the pane, the wrapper being replaced.
   setInterval(() => {
-    if (!document.hidden) update();
+    // Nothing opens during a drag, and asking what is where makes the page lay out everything that has moved.
+    if (!document.hidden && !isDraggingBlock()) update();
   }, 200);
   render();
   update();
