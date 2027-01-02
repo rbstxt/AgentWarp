@@ -1,6 +1,6 @@
 ---
 name: agentwarp
-description: Work on Scratch projects as text with the agentwarp CLI (unpack/new, check, run, test, serve). Use for any task that edits a Scratch project from its unpacked text directory — game features, bug fixes, multi-hour iterations, or live collaboration with a human in TurboWarp.
+description: Work on Scratch projects as text with the agentwarp CLI (unpack/new, check, run, test). Use for any task that edits a Scratch project from its unpacked text directory — game features, bug fixes, or multi-hour iterations.
 ---
 
 # agentwarp — Scratch as text
@@ -105,14 +105,3 @@ Every feature or fix gets a scenario file `tests/<name>.test.json`:
   (`tidy --dry-run` shows what would move).
 - `run`/`test` use bounding boxes for `touching`; `shot` uses real pixels. When a test depends on an
   exact collision frame, leave a margin (e.g. check "within frames 40–60" via `until`).
-
-## 6. Working with a human in TurboWarp (`serve`)
-
-`bin/agentwarp serve` live-syncs the text dir with an open TurboWarp editor:
-
-- Do **not** fight concurrent edits: keep diffs small, one script at a time.
-- The bridge rewrites files under you (positions, anchors): **re-read a file
-  after the bridge touches it** before your next edit.
-- Never touch `.agentwarp/` while serving; never force-push a full rewrite.
-- If the human is play-testing, use short `run --until` probes locally first,
-  then let them confirm in the editor.

@@ -1,7 +1,0 @@
-{
-  "license": "MIT",
-  "dependencies": {
-    "playwright": "^1.65.0",
-    "ws": "^8.23.0"
-  }
-}
