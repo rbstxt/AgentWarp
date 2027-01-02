@@ -19,7 +19,7 @@ AgentWarp Desktop は、TurboWarp のエディタの中で [T3 Code](https://git
 - **開いたまま編集されます**：エージェントの変更は、`.sb3` を開き直さずにその場でブロックやコスチュームに反映されます。
   スクロール位置やタイマーは変わらず、実行中のスクリプトも止まりません（変更は次にそのスクリプトが始まるときから有効）。
 - **エージェントが自分で試せます**：キー操作、クリック、ドラッグ、質問への回答をしながら、変数や位置の変化を記録し、
-  ステージの画像も見ます。一時停止して中の値を調べることもできます。音（WAV / MP3）、画像、スプライトの追加もできます。
+  ステージの画像も見ます。試すのは見えない所で動く作品のコピーなので、自分のステージや音は邪魔されません。一時停止して中の値を調べることもできます。音（WAV / MP3）、画像、スプライトの追加もできます。
 - **コスチュームと音をまとめて整理します**：フォルダごとの追加、名前の一括変更、削除ができます。名前を変えると、それを使っているブロックも直ります。
   使用中のものは、うっかり消しません。まとめて1回で元に戻せます。
 - **保存と版の管理が1か所でできます**：ステージの下の「履歴」から、ファイルへの保存、名前を付けて残す、前の版に戻す、ができます。
@@ -122,7 +122,8 @@ AgentWarp Desktop is TurboWarp's editor with [T3 Code](https://github.com/pingdo
 - **Edits land in the open project.** An agent's changes to blocks and costumes appear without reopening the
   `.sb3`. Your scroll position and the timer stay, and running scripts keep running; a changed script uses its
   new blocks from its next start.
-- **Agents try out their work.** They press keys, click, drag and answer questions while recording variables and
+- **Agents try out their work.** In a copy of the project that runs out of sight, so your own stage and sound are left
+  alone, they press keys, click, drag and answer questions while recording variables and
   positions, and look at the stage. They can pause the project to inspect it, and add sounds (WAV, MP3), images and
   sprites.
 - **They tidy up costumes and sounds in bulk.** Add a whole folder, rename many at once or delete them. Blocks that use
