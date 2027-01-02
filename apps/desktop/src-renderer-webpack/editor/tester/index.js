@@ -58,9 +58,9 @@ const live = new LiveEditor({vm, sb3, busyTimeout: 0, maxPlay: 60000});
 
 /** Browsers read images on the side. Without this, costumes would be missing in the first frames. */
 const isLoading = () => renderer._allSkins.some((skin) => skin && skin.isLoading && skin.isLoading());
-const imagesReady = () => {
+const imagesReady = (patience = 3000) => {
   if (!isLoading()) return null;
-  const end = time.real.now() + 3000;
+  const end = time.real.now() + patience;
   return (async () => {
     while (isLoading() && time.real.now() < end) await new Promise((resolve) => time.real.setTimeout(resolve, 4));
   })();
@@ -156,7 +156,8 @@ const load = async ({json, assets, settings}) => {
   vm.postIOData('userData', {username: settings.username});
   renderer.setUseHighQualityRender?.(!!settings.highQualityPen);
   fit();
-  await imagesReady();
+  // Thousands of costumes take a while. A test must not begin with some of them missing.
+  await imagesReady(60000);
   return {};
 };
 
@@ -173,7 +174,7 @@ const call = async (method, {script, ...params}) => {
   const {result, late, frames} = await time.run(() => live.call(method, params), {
     frameLength: () => 1000 / (vm.runtime.frameLoop.framerate || 60),
     step: () => vm.runtime._step(),
-    ready: imagesReady,
+    ready: () => imagesReady(),
     limit: LIMIT
   });
   if (late) throw Object.assign(new Error(`This project needs more than ${LIMIT / 1000} seconds of computing for that. Test a shorter part.`), {code: 'too-long'});

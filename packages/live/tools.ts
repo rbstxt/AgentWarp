@@ -1,5 +1,6 @@
 /** The tools T3 Code's agents get for the project that is open in AgentWarp. */
-import { readdir, readFile, stat } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { makeId } from '../core/ids.ts';
 import { describe, LiveError, nameOf, samePath, type Call, type Connection } from './connection.ts';
@@ -43,6 +44,31 @@ const image = (dataUrl: string): Content => {
     const [head, data] = dataUrl.split(',');
     return { type: 'image', data, mimeType: head.slice(5).split(';')[0] };
 };
+
+const PICTURES = join(tmpdir(), 'agentwarp-pictures');
+const KEEP_PICTURES = 24 * 60 * 60 * 1000;
+let nextPicture = 1;
+
+/**
+ * A picture of the stage as a file too: some agents cannot open the pictures in an answer, or only see them small.
+ * Gives the path, or null if it could not be written; the picture is in the answer anyway.
+ */
+async function savePicture(dataUrl: string): Promise<string | null> {
+    try {
+        await mkdir(PICTURES, { recursive: true, mode: 0o700 });
+        if (nextPicture === 1) {
+            for (const name of await readdir(PICTURES)) {
+                const old = join(PICTURES, name);
+                if (name.endsWith('.png') && Date.now() - (await stat(old)).mtimeMs > KEEP_PICTURES) await rm(old, { force: true });
+            }
+        }
+        const file = join(PICTURES, `${Date.now()}-${process.pid}-${nextPicture++}.png`);
+        await writeFile(file, Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64'), { mode: 0o600 });
+        return file;
+    } catch {
+        return null;
+    }
+}
 
 const MAX_FILE = 20e6;
 const FILE = string('Absolute path of the file on this computer');
@@ -1025,7 +1051,8 @@ function projectTools(connection: Connection): Tool[] {
             annotations: readOnly,
             async run({ where } = {} as any) {
                 const result = where === 'test' ? await call('test', { method: 'stageImage' }) : await call('stageImage');
-                return [...text(`timer: ${result.timer}`), image(result.image)];
+                const file = await savePicture(result.image);
+                return [...text(`timer: ${result.timer}${file ? `\nfile: ${file}` : ''}`), image(result.image)];
             },
         },
         {
@@ -1045,6 +1072,7 @@ function projectTools(connection: Connection): Tool[] {
                 'Each step is one of: {"wait": 500} (ms), {"until": "score >= 10", "timeout": 5000}, {"key": "space", "hold": 200}, {"keyDown": "right"}, {"keyUp": "right"}, {"click": {"x": 0, "y": 0}} or {"click": {"sprite": "Button"}}, {"move": {"x": 0, "y": 0}}, {"mouseDown": true}, {"mouseUp": true}, {"answer": "text"}, {"screenshot": true}, {"pause": true} (freezes the project there and ends).',
                 'For a drag: move, mouseDown, move, mouseUp. Positions are stage coordinates. Keys still held are released at the end.',
                 'It runs in a copy of the project in the background, without sound: the user\'s own stage, and what they do there, are not touched. Time moves frame by frame there, so a picture after {"wait": 1330} is exactly that moment, and a minute of the project takes less than a minute. frameMs says what a frame costs; above 16 it would not keep up at 60 FPS.',
+                'Screenshots are in the answer and, full size, in the files it names. Look at them full size. Take them where things switch, start and end, not only in between, and say you checked something only if a picture shows it.',
                 'start and run take over the latest edits. Without them it goes on where the last call ended, so look further with more steps, or with inspect and see_stage and where "test".',
                 'run tests one part alone: a script that is only there for this test, such as whenFlagClicked(() => { call("draw %n", 5); });, together with set for the values it needs.',
                 'With where "editor" it is the user\'s own stage, at most 20 seconds: only when the user asks to see it there, or for what the background cannot do (pause, camera, microphone, cloud). If they click the flag or stop meanwhile, it ends.',
@@ -1075,6 +1103,8 @@ function projectTools(connection: Connection): Tool[] {
                     reply = await call('test', { method: 'play', fresh: !!(args.start || run), params: { ...args, ...(script ? { script } : {}) } });
                 }
                 const { session: _, screenshots, timeline, stopped, logs = [], ...result } = reply;
+                const files: Array<string | null> = [];
+                for (const s of screenshots) files.push(await savePicture(s.image));
                 return [
                     ...text([
                         ...(stopped ? [`STOPPED: ${stopped}`] : []),
@@ -1083,7 +1113,7 @@ function projectTools(connection: Connection): Tool[] {
                         'timeline:',
                         ...timeline.map((t: any) => JSON.stringify(t)),
                     ].join('\n')),
-                    ...screenshots.flatMap((s: any) => [...text(`screenshot at ${s.ms} ms`), image(s.image)]),
+                    ...screenshots.flatMap((s: any, i: number) => [...text(`screenshot at ${s.ms} ms${files[i] ? `: ${files[i]}` : ''}`), image(s.image)]),
                 ];
             },
         },
