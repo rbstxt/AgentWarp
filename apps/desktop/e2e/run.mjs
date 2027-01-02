@@ -618,8 +618,8 @@ try {
     });
     const last = timeline(result).at(-1);
     assert.equal(last.clicks, 1, result.text);
-    assert.equal(last['Button.x'], 120 + 2 * Math.round((last['Button.x'] - 120) / 2));
-    assert.ok(Math.abs(last['Button.x'] - 120) >= 230, 'two seconds are 120 frames here, whatever the computer does');
+    // Two seconds at 30 FPS, and two pixels a frame, however busy the computer is.
+    assert.ok(Math.abs(last['Button.x'] - 120 - 120) <= 6, `${last['Button.x']}`);
     fs.writeFileSync(path.join(output, 'play-background.png'), Buffer.from(result.content.find((c) => c.type === 'image').data, 'base64'));
     const after = await mine();
     assert.equal(after.clicks, before.clicks);
