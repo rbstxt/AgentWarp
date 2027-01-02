@@ -356,6 +356,8 @@ function estimateSubSize(head: Block | undefined): { w: number; h: number } {
 // ---------------------------------------------------------------------------
 
 interface RCtx {
+    costumes: string[];
+    sounds: string[];
     targetName: string;
     baseBlocks: Record<string, any>;
     baseComments: Record<string, any>;
@@ -368,7 +370,7 @@ interface RCtx {
     /** proccode -> ids/names/defaults from EDITED defs. */
     defs: Map<string, { argIds: string[]; argNames: string[]; argDefaults: string[]; warp: boolean }>;
     /** proccode -> base def info (fallback for calls to deleted defs). */
-    baseDefs: Map<string, { argIds: string[]; argNames: string[] }>;
+    baseDefs: Map<string, { argIds: string[]; argNames: string[]; warp: boolean }>;
     usedIds: Set<string>;
     out: Record<string, any>;
     outComments: Record<string, any>;
@@ -421,7 +423,9 @@ function collectReachable(blocks: Record<string, any>, headId: string): string[]
         if (typeof b !== 'object' || Array.isArray(b)) continue;
         if (typeof b.next === 'string') stack.push(b.next);
         for (const ival of Object.values<any>(b.inputs ?? {})) {
-            if (Array.isArray(ival) && typeof ival[1] === 'string') stack.push(ival[1]);
+            if (!Array.isArray(ival)) continue;
+            // The third is the slot under a reporter: a menu is a block of its own.
+            for (const ref of [ival[1], ival[2]]) if (typeof ref === 'string') stack.push(ref);
         }
     }
     return out;
@@ -531,10 +535,10 @@ function shadowTagFor(ownerOpcode: string, inputName: string, litType?: number):
     return 10;
 }
 
-function shadowDefaultFor(ownerOpcode: string, inputName: string): string | number {
+function shadowDefaultFor(ownerOpcode: string, inputName: string): string {
     const spec = getBlockSpec(ownerOpcode);
     const ispec = spec?.inputs.find((i) => i.name === inputName);
-    return ispec?.default ?? '';
+    return String(ispec?.default ?? '');
 }
 
 function menuFieldName(menuOpcode: string, inputName: string, ownerOpcode: string): string {
@@ -544,6 +548,46 @@ function menuFieldName(menuOpcode: string, inputName: string, ownerOpcode: strin
     const menuSpec = getBlockSpec(menuOpcode);
     if (menuSpec && menuSpec.fields.length > 0) return menuSpec.fields[0].name;
     return 'VALUE';
+}
+
+/** What an untouched menu shows, for menus the catalog has no default for. */
+function menuDefault(ctx: RCtx, menuOpcode: string): string {
+    if (menuOpcode === 'looks_costume') return String(ctx.costumes[0] ?? '');
+    if (menuOpcode === 'sound_sounds_menu') return String(ctx.sounds[0] ?? '');
+    if (menuOpcode === 'sensing_of_object_menu') return '_stage_';
+    return getBlockSpec(menuOpcode)?.fields[0]?.options?.[0]?.[1] ?? '';
+}
+
+/**
+ * The slot that stays behind when the reporter in it is pulled out: what was typed there before, or
+ * what the palette puts there. Every slot has one except boolean ones, and without it people can no
+ * longer type in the block. Undefined where there is none.
+ */
+function slotUnder(ctx: RCtx, ownerId: string, ownerOpcode: string, inputName: string, baseInput: any, argType?: string): any {
+    for (const was of Array.isArray(baseInput) ? [baseInput[2], baseInput[1]] : []) {
+        // 12 and 13 are variables and lists: reporters, not slots.
+        if (Array.isArray(was) && was[0] >= 4 && was[0] <= 11) return cloneBase(was);
+        if (typeof was !== 'string' || ctx.baseBlocks[was]?.shadow !== true) continue;
+        if (ctx.out[was] && ctx.out[was].parent !== ownerId) continue;
+        ctx.out[was] = { ...cloneBase(ctx.baseBlocks[was]), parent: ownerId };
+        return was;
+    }
+    if (argType) return argType === 'b' ? undefined : [argType === 'n' ? 4 : 10, ''];
+    const ispec = getBlockSpec(ownerOpcode)?.inputs.find((i) => i.name === inputName);
+    if (!ispec?.shadowOpcode) return undefined;
+    if (ispec.shadowOpcode === 'event_broadcast_menu') {
+        const name = ctx.broadcasts.keys().next().value ?? 'message1';
+        return [11, name, resolveBroadcast(ctx, name)];
+    }
+    if (SHADOW_TAG[ispec.shadowOpcode] === undefined && getBlockSpec(ispec.shadowOpcode)) {
+        return buildMenuBlock(ctx, ownerId, ownerOpcode, inputName, String(ispec.default ?? menuDefault(ctx, ispec.shadowOpcode)));
+    }
+    return [shadowTagFor(ownerOpcode, inputName), shadowDefaultFor(ownerOpcode, inputName)];
+}
+
+/** A reporter in a slot, as project.json writes it. */
+function covered(reporter: string | any[], under: any): any[] {
+    return under === undefined ? [2, reporter] : [3, reporter, under];
 }
 
 function resolveBroadcast(ctx: RCtx, name: string): string {
@@ -596,6 +640,7 @@ function reconcileValue(
     baseInput: any,
     loc?: Loc,
     depth?: number,
+    argType?: string,
 ): any[] | null {
     const baseTag = Array.isArray(baseInput) ? baseInput[0] : undefined;
     const basePrimary = Array.isArray(baseInput) ? baseInput[1] : undefined;
@@ -693,14 +738,7 @@ function reconcileValue(
                 return [1, [tag, einput.name, '']];
             }
             const tag = einput.kind === 'var' ? 12 : 13;
-            const obscured =
-                baseObscured !== undefined
-                    ? cloneBase(baseObscured)
-                    : [shadowTagFor(ownerOpcode, inputName), shadowDefaultFor(ownerOpcode, inputName)];
-            if (Array.isArray(baseInput) && baseTag === 1 && typeof basePrimary !== 'string') {
-                return [1, [tag, einput.name, id]];
-            }
-            return [3, [tag, einput.name, id], obscured];
+            return covered([tag, einput.name, id], slotUnder(ctx, ownerId, ownerOpcode, inputName, baseInput, argType));
         }
         case 'block': {
             let childId: string | null = null;
@@ -721,17 +759,7 @@ function reconcileValue(
                 if (moved) childId = reconcileSingle(ctx, einput.block, moved, ownerId, depth ?? 0);
             }
             if (!childId) childId = reconcileSingle(ctx, einput.block, null, ownerId, depth ?? 0);
-            if (baseObscured !== undefined) return [3, childId, cloneBase(baseObscured)];
-            if (basePrimary !== undefined && basePrimary !== null && typeof basePrimary !== 'string') {
-                // Reporter dropped over a former literal: keep it as the obscured shadow.
-                return [3, childId, cloneBase(basePrimary)];
-            }
-            if (typeof baseTag === 'number' && (baseTag === 1 || baseTag === 2)) return [baseTag, childId];
-            const hasShadow = getBlockSpec(ownerOpcode)?.inputs.some((i) => i.name === inputName && i.shadowOpcode);
-            if (hasShadow) {
-                return [3, childId, [shadowTagFor(ownerOpcode, inputName), shadowDefaultFor(ownerOpcode, inputName)]];
-            }
-            return [2, childId];
+            return covered(childId, slotUnder(ctx, ownerId, ownerOpcode, inputName, baseInput, argType));
         }
         case 'stack':
             return null; // handled by the caller (sequence matching)
@@ -1048,7 +1076,7 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
     if (!def) {
         const bd = ctx.baseDefs.get(proccode);
         if (bd) {
-            def = { argIds: [...bd.argIds], argNames: [...bd.argNames], argDefaults: [], warp: false };
+            def = { argIds: [...bd.argIds], argNames: [...bd.argNames], argDefaults: [], warp: bd.warp };
         } else {
             rdiag(ctx, `procedure call "${proccode}" doesn't match a definition`, eNode.loc);
             def = { argIds: [], argNames: [], argDefaults: [], warp: false };
@@ -1069,12 +1097,13 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
             children: [],
             proccode,
             argumentids: JSON.stringify(def.argIds),
-            warp: 'false',
+            warp: def.warp ? 'true' : 'false',
             ...(baseObj?.mutation?.return === undefined ? {} : { return: baseObj.mutation.return }),
         },
     };
     ctx.out[id] = entry;
     const keys = argKeys(def.argNames);
+    const types = [...proccode.matchAll(/(?<!\\)%([snb])/g)].map((m) => m[1]);
     for (const [argName, einput] of Object.entries(eNode.inputs)) {
         const ai = keys.indexOf(argName);
         if (ai < 0) {
@@ -1086,7 +1115,8 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
         if (einput.kind === 'stack') continue;
         if (einput.kind === 'literal') {
             const lit = einput.value;
-            entry.inputs[argId] = [1, [typeof lit === 'number' ? 4 : 10, lit]];
+            // Any text can be typed over a number in a %s slot.
+            entry.inputs[argId] = [1, types[ai] === 'n' ? [4, lit] : [10, String(lit)]];
             continue;
         }
         if (einput.kind === 'menu') {
@@ -1094,7 +1124,7 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
             continue;
         }
         if (einput.kind === 'var' || einput.kind === 'list' || einput.kind === 'broadcast') {
-            const built = reconcileValue(ctx, id, 'procedures_call', argId, einput, binput, eNode.loc, depth);
+            const built = reconcileValue(ctx, id, 'procedures_call', argId, einput, binput, eNode.loc, depth, types[ai]);
             if (built) entry.inputs[argId] = built;
             continue;
         }
@@ -1111,9 +1141,7 @@ function buildCall(ctx: RCtx, eNode: Block, baseId: string | null, parentId: str
             if (moved) childId = reconcileSingle(ctx, einput.block, moved, id, depth);
         }
         if (!childId) childId = reconcileSingle(ctx, einput.block, null, id, depth);
-        const bObscured = Array.isArray(binput) ? binput[2] : undefined;
-        if (bObscured !== undefined) entry.inputs[argId] = [3, childId, cloneBase(bObscured)];
-        else entry.inputs[argId] = [2, childId];
+        entry.inputs[argId] = covered(childId, slotUnder(ctx, id, 'procedures_call', argId, binput, types[ai] ?? 's'));
     }
     // Calls are single nodes (chains stitch next); attach our comment.
     const cid = reconcileAttachedComment(
@@ -1317,6 +1345,8 @@ export function reconcileTarget(
         curScriptEstW: 240,
         currentPool: null,
         owner: new Map(),
+        costumes: (baseTarget?.costumes ?? []).map((c: any) => c.name),
+        sounds: (baseTarget?.sounds ?? []).map((c: any) => c.name),
     };
     // Name -> id tables: Stage tables first, then the target's own
     // declarations (own shadows Stage; first own declaration wins).
@@ -1344,7 +1374,7 @@ export function reconcileTarget(
     // Base defs fallback (calls to deleted defs).
     for (const [bid] of Object.entries<any>(baseBlocks)) {
         const info = baseDefInfo(baseBlocks, bid);
-        if (info && !ctx.baseDefs.has(info.proccode)) ctx.baseDefs.set(info.proccode, { argIds: info.argIds, argNames: info.argNames });
+        if (info && !ctx.baseDefs.has(info.proccode)) ctx.baseDefs.set(info.proccode, { argIds: info.argIds, argNames: info.argNames, warp: info.warp });
     }
 
     // Duplicate anchors: first wins, rest treated as new.
@@ -1361,10 +1391,13 @@ export function reconcileTarget(
     }
 
     // Pre-assign definition arg ids from edited defs (anchor-matched reuse base ids).
-    for (const { script } of matched) {
+    for (const { script, baseId } of matched) {
         if (script.kind !== 'stack' || !script.top || script.top.opcode !== 'procedures_definition' || !script.top.proc) continue;
         const proc = script.top.proc;
         if (ctx.defs.has(proc.proccode)) {
+            // People can have two by copying one. The first counts, and the other may stay as it is.
+            const base = baseId ? baseScriptsById.get(baseId) : undefined;
+            if (base && irScriptEqual(script, base)) continue;
             rdiag(ctx, `duplicate procedure definition "${proc.proccode}"`, script.top.loc);
             continue;
         }

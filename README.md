@@ -134,6 +134,8 @@ AgentWarp Desktop is TurboWarp's editor with [T3 Code](https://github.com/pingdo
   sprites.
 - **They tidy up costumes and sounds in bulk.** Add a whole folder, rename many at once or delete them. Blocks that use
   a renamed one follow, what scripts use is not deleted by accident, and one undo takes all of it back.
+- **Every argument keeps its slot.** Pull a reporter out of a block an agent wrote and there is a slot to type in, as with
+  blocks made by hand. Projects that lack such slots get them when they are opened.
 - **Saving and earlier versions are in one place.** "History" under the stage saves to the file, keeps versions with a
   name and goes back to one. Versions from every save and from before an agent starts editing are kept for you, and so
   is what you had before going back. Agents can do the same when you ask.

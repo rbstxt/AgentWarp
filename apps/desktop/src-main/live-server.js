@@ -99,7 +99,8 @@ const handle = async ({method, params = {}, window: windowId}) => {
   if (method === 'projects') return {result: {projects: await Promise.all(windows.map(describe))}};
   if (method === 'open') return openFile(params.file);
   // Never the window in front: the user looks at one project while agents work in others.
-  const editor = windows.find((w) => w.window.id === windowId);
+  // An MCP server from before an update does not say which, and can only mean the one that is open.
+  const editor = windowId === undefined && windows.length === 1 ? windows[0] : windows.find((w) => w.window.id === windowId);
   if (!editor) return {error: {code: 'project-changed', message: 'The editor window of this project was closed. Look with projects.'}};
   if (LIVE_METHODS.has(method)) keepAwake(editor);
   const {session} = params;

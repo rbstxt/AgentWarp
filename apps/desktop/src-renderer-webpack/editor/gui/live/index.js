@@ -8,6 +8,7 @@ import {openRestorePointModal} from 'scratch-gui/src/reducers/modals';
 import {getIsShowingProject} from 'scratch-gui/src/reducers/project-state';
 import {setUsername, setUsernameInvalid} from 'scratch-gui/src/reducers/tw';
 import sb3 from 'scratch-vm/src/serialization/sb3';
+import catalog from '../../../../../../packages/core/catalog/blocks.json';
 import {LiveEditor} from './live-core.mjs';
 import installPane from './pane';
 import makeVersions from './versions';
@@ -91,6 +92,7 @@ const start = (store) => {
     isReady: () => getIsShowingProject(getGUI().projectState.loadingState),
     getTitle: () => getGUI().projectTitle,
     versions,
+    blockSpecs: catalog.blocks,
     onJournal: (count) => pane.setEdits(count)
   });
   // Something in the editor went to another tab, for example to show a block or an asset.

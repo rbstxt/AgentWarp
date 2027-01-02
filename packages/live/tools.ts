@@ -31,6 +31,13 @@ const readOnly = { readOnlyHint: true, openWorldHint: false };
 const WHERE = { type: 'string', enum: ['editor', 'test'], description: 'Default: editor' };
 const PROJECT = string('Which project: id, name ("open-2") or file, from projects. Default: the chosen one. A file that is not open can be read, and is not changed');
 const SPRITE = string('Sprite name, or "Stage". Default: the sprite the user is editing');
+/** For changes: what the user happens to have selected must not decide where they go. */
+const TARGET = string('Sprite name, or "Stage"');
+const needsSprite = (sprite: unknown) => {
+    if (typeof sprite !== 'string' || !sprite) throw new LiveError('no-target', 'Name the sprite this is for, or "Stage".');
+};
+/** A sprite can have thousands of costumes. */
+const MAX_NAMES = 60;
 
 const image = (dataUrl: string): Content => {
     const [head, data] = dataUrl.split(',');
@@ -412,7 +419,12 @@ function projectTools(connection: Connection): Tool[] {
                         script: script && { id: script.id, rev: script.rev, code: script.code },
                     };
                 }
-                return text({ ...state, targets: state.targets.map(({ id, ...t }: any) => t), selected });
+                // Each sprite on one line, and long lists cut short: this is read at the start of every task.
+                const short = (list: any[]) => (list.length > MAX_NAMES ? [...list.slice(0, MAX_NAMES), `… ${list.length - MAX_NAMES} more; search_project finds them by name`] : list);
+                const targets = state.targets.map(({ id, costumes, sounds, ...t }: any) => `  ${JSON.stringify({ ...t, costumes: short(costumes.map((c: any) => c.name)), sounds: short(sounds) })}`);
+                const edits = state.agentEdits ?? [];
+                const head = JSON.stringify({ ...state, targets: undefined, agentEdits: edits.slice(-10), selected }, null, 1);
+                return text(`${head.slice(0, -2)},\n "targets": [\n${targets.join(',\n')}\n ]\n}`);
             },
         },
         {
@@ -688,15 +700,16 @@ function projectTools(connection: Connection): Tool[] {
             name: 'write_costume',
             description: 'Replace a vector costume with new SVG (pass the rev you read), or add a new costume or backdrop (a new name, no rev). Give the SVG itself, or a file: SVG, or PNG/JPEG for a new costume. The stage and the costume editor show it at once. Refused if the user changed the costume since you read it. SVGs have to be self-contained: no scripts, no external files.',
             inputSchema: object({
-                sprite: SPRITE,
+                sprite: TARGET,
                 costume: string('Costume name. Default with a file: the file name'),
                 rev: string('Its rev from read_costume; leave out to add a new costume'),
                 svg: string('Complete SVG document'),
                 file: FILE,
                 centerX: number('Rotation center (SVG only). Default: unchanged, or the middle for a new costume'),
                 centerY: number('Rotation center'),
-            }),
+            }, ['sprite']),
             async run({ file, ...args }) {
+                needsSprite(args.sprite);
                 if ((file === undefined) === (args.svg === undefined)) throw new LiveError('bad-costume', 'Give either svg or file.');
                 if (file !== undefined) {
                     const asset = await readAsset(file, 'image');
@@ -723,18 +736,19 @@ function projectTools(connection: Connection): Tool[] {
                 'add: {file} is an SVG, PNG or JPEG for costumes, a WAV or MP3 for sounds, or a folder to add all of those in it; {copy} takes one (or a pattern) from this sprite, or from another with from, or from another project with project and from; centers are kept. to names it: * is the name it had, {n} its number. For SVG you write yourself: write_costume.',
             ].join('\n'),
             inputSchema: object({
-                sprite: SPRITE,
+                sprite: TARGET,
                 kind: { type: 'string', enum: ['costume', 'sound'] },
                 rename: { type: 'array', items: object({ name: string('Name or pattern'), to: string('New name or pattern') }, ['name', 'to']) },
                 delete: { type: 'array', items: { type: 'string' }, description: 'Names or patterns' },
                 used: { type: 'string', enum: ['refuse', 'keep', 'delete'], description: 'What to do with those of delete that scripts use. Default: refuse' },
                 add: { type: 'array', items: object({ file: string('Absolute path of a file or folder on this computer'), copy: string('Name or pattern to copy instead'), from: string('Sprite to copy from. Default: the same one'), project: string('Absolute path of an .sb3 file to copy from'), to: string('Name in the project. Default: the name it has') }) },
-            }, ['kind']),
+            }, ['sprite', 'kind']),
             annotations: { destructiveHint: true },
             async run({ sprite, kind, rename = [], delete: remove = [], used = 'refuse', add = [] }: {
                 sprite?: string; kind: 'costume' | 'sound'; rename?: Array<{ name: string; to: string }>; delete?: string[]; used?: 'refuse' | 'keep' | 'delete';
                 add?: Array<{ file?: string; copy?: string; from?: string; project?: string; to?: string }>;
             }) {
+                needsSprite(sprite);
                 if (kind !== 'costume' && kind !== 'sound') throw new LiveError('bad-kind', 'kind must be "costume" or "sound".');
                 if (!['refuse', 'keep', 'delete'].includes(used)) throw new LiveError('bad-used', 'used must be "refuse", "keep" or "delete".');
                 if (![rename, remove, add].every(Array.isArray) || !(rename.length + remove.length + add.length)) throw new LiveError('nothing-to-do', 'Give rename, delete or add, each as a list.');

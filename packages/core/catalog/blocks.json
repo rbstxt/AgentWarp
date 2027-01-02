@@ -254,7 +254,10 @@
       "inputs": [
         {
           "name": "VALUE",
-          "kind": "any"
+          "kind": "whole_number",
+          "shadowOpcode": "math_whole_number",
+          "shadowField": "NUM",
+          "default": 10
         },
         {
           "name": "SUBSTACK",
@@ -1607,7 +1610,10 @@
       "inputs": [
         {
           "name": "TOUCHINGOBJECTMENU",
-          "kind": "any"
+          "kind": "menu",
+          "shadowOpcode": "sensing_touchingobjectmenu",
+          "shadowField": "TOUCHINGOBJECTMENU",
+          "default": "_mouse_"
         }
       ],
       "fields": [],
@@ -1978,7 +1984,10 @@
       "inputs": [
         {
           "name": "CHANGE",
-          "kind": "any"
+          "kind": "number",
+          "shadowOpcode": "math_number",
+          "shadowField": "NUM",
+          "default": 10
         }
       ],
       "fields": [],
@@ -2354,7 +2363,10 @@
       "inputs": [
         {
           "name": "STRETCH",
-          "kind": "any"
+          "kind": "number",
+          "shadowOpcode": "math_number",
+          "shadowField": "NUM",
+          "default": 100
         }
       ],
       "fields": [],
@@ -3290,7 +3302,10 @@
       "inputs": [
         {
           "name": "DISTANCE",
-          "kind": "any"
+          "kind": "number",
+          "shadowOpcode": "math_number",
+          "shadowField": "NUM",
+          "default": 10
         }
       ],
       "fields": [],
@@ -3313,7 +3328,10 @@
       "inputs": [
         {
           "name": "DISTANCE",
-          "kind": "any"
+          "kind": "number",
+          "shadowOpcode": "math_number",
+          "shadowField": "NUM",
+          "default": 10
         }
       ],
       "fields": [],

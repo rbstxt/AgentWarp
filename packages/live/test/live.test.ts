@@ -14,6 +14,7 @@ import { createHeadlessVM, loadProjectHeadless } from '../../../tools/vmrun/lib/
 import { LiveEditor, svgProblem } from '../../../apps/desktop/src-renderer-webpack/editor/gui/live/live-core.mjs';
 import { createTools, describeError } from '../tools.ts';
 import { planEdits, readScripts } from '../project-text.ts';
+import catalog from '../../core/catalog/blocks.json' with { type: 'json' };
 import { openProjectFile } from '../sb3-file.ts';
 import { loadSb3File, saveSb3File } from '../../core/sb3.ts';
 
@@ -45,7 +46,7 @@ async function open(file: string, options: any = {}) {
     await loadProjectHeadless(vm, await readFile(`${ROOT}${file}`));
     vm.runtime.storage = storage;
     let edits = 0;
-    const live = new LiveEditor({ vm, sb3, busyTimeout: 300, ...options, onJournal: (n: number) => { edits = n; } });
+    const live = new LiveEditor({ vm, sb3, blockSpecs: catalog.blocks, busyTimeout: 300, ...options, onJournal: (n: number) => { edits = n; } });
     const call = (method: string, params?: any) => live.call(method, JSON.parse(JSON.stringify(params ?? {})));
     const tools = new Map(createTools(call as any).map((t) => [t.name, t]));
     const use = async (name: string, args: any = {}) => (await tools.get(name)!.run(args)).map((c: any) => c.text ?? c.mimeType).join('\n');
@@ -371,6 +372,17 @@ test('costumes come from another project with their centers', async () => {
     assert.equal(added.assetId, costume.assetId);
 });
 
+test('the state of a project with very many costumes stays short', async () => {
+    const p = await open(TEMPLATE);
+    const costumes = p.target('Sprite1').getCostumes();
+    for (let i = 0; i < 3000; i++) costumes.push({ ...costumes[0], name: `frame ${i}` });
+    const out = await p.use('get_state');
+    assert.ok(out.length < 6000, `${out.length}`);
+    const sprite = JSON.parse(out).targets.find((t: any) => t.name === 'Sprite1');
+    assert.equal(sprite.costumes.length, 61);
+    assert.match(sprite.costumes[60], /\d+ more/);
+});
+
 test('edits wait for the user\'s hands, and stay with the project they were meant for', async () => {
     const p = await withScript();
     const live: any = p.live;
@@ -465,9 +477,12 @@ test('sounds, sprites and files: add, refuse, undo', async () => {
         await p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', add: [{ file: join(dir, 'jump.wav') }] });
         assert.deepEqual(sounds(), [...had, 'jump']);
         await assert.rejects(p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', add: [{ file: join(dir, 'jump.wav') }] }), { code: 'exists' });
-        await assert.rejects(p.use('edit_assets', { kind: 'sound', add: [{ file: join(dir, 'notes.txt') }] }), { code: 'bad-file' });
-        await assert.rejects(p.use('write_costume', { file: join(dir, 'notes.txt') }), { code: 'bad-file' });
-        await assert.rejects(p.use('write_costume', { file: 'star.svg' }), { code: 'bad-file' });
+        await assert.rejects(p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', add: [{ file: join(dir, 'notes.txt') }] }), { code: 'bad-file' });
+        await assert.rejects(p.use('write_costume', { sprite: 'Sprite1', file: join(dir, 'notes.txt') }), { code: 'bad-file' });
+        await assert.rejects(p.use('write_costume', { sprite: 'Sprite1', file: 'star.svg' }), { code: 'bad-file' });
+        // Not the one the user happens to have selected.
+        await assert.rejects(p.use('write_costume', { file: join(dir, 'star.svg') }), { code: 'no-target' });
+        await assert.rejects(p.use('edit_assets', { kind: 'sound', delete: ['*'] }), { code: 'no-target' });
         await p.use('undo_edit');
         assert.deepEqual(sounds(), had);
 
@@ -688,7 +703,7 @@ async function withMix() {
 test('an empty argument keeps its place, so the ones after it do not move', async () => {
     const p = await withMix();
     assert.deepEqual(p.passed(), ['1', null, '3', '4']);
-    assert.match(p.caller.code, /, 1, undefined, 3, 4\)/);
+    assert.match(p.caller.code, /, "1", undefined, "3", "4"\)/);
     await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.caller.id, rev: p.caller.rev, code: p.caller.code.replace('after', 'later') }] });
     assert.deepEqual(p.passed(), ['1', null, '3', '4']);
 });
@@ -706,9 +721,9 @@ test('a call that leaves an argument out, or fills a boolean slot with a number,
         });
         assert.equal(JSON.stringify(p.target('Sprite1').blocks._blocks), before);
     };
-    await refused('1, undefined, 3, 4', '1, 3, 4', /passes 3 argument\(s\) but the block takes 4: first, when \(boolean\), x, x#2.*undefined/);
-    await refused('1, undefined, 3, 4', '1, undefined, 3, 4, 5', /passes 5/);
-    await refused('1, undefined, 3, 4', '1, 3, 4, undefined', /argument 2 .* takes only a boolean block/);
+    await refused('"1", undefined, "3", "4"', '1, 3, 4', /passes 3 argument\(s\) but the block takes 4: first, when \(boolean\), x, x#2.*undefined/);
+    await refused('"1", undefined, "3", "4"', '1, undefined, 3, 4, 5', /passes 5/);
+    await refused('"1", undefined, "3", "4"', '1, 3, 4, undefined', /argument 2 .* takes only a boolean block/);
     await refused('undefined', 'add(1, 2)', /takes only a boolean block/);
     await refused('say("after");', 'ifThen(1, () => {\n    say("x");\n  });', /takes only a boolean block/);
     // What the editor does accept there.
@@ -721,7 +736,7 @@ test('calls elsewhere follow an edited definition, or the edit says which script
     await assert.rejects(edit(p.definition.code.replace('last one', 'last')), (e) => describeError(e).includes(`script ${p.caller.id} still calls`));
     await edit(p.definition.code.replace('(first,', '(tint,').replace('say(first)', 'say(tint)'));
     assert.deepEqual(p.passed(), ['1', null, '3', '4']);
-    assert.match(await p.use('read_scripts', { sprite: 'Sprite1' }), /say\(tint\)[\s\S]*undefined, 3, 4\)|undefined, 3, 4\)[\s\S]*say\(tint\)/);
+    assert.match(await p.use('read_scripts', { sprite: 'Sprite1' }), /say\(tint\)[\s\S]*undefined, "3", "4"\)|undefined, "3", "4"\)[\s\S]*say\(tint\)/);
 });
 
 test('a custom block that returns a value stays pluggable through an edit', async () => {
@@ -1091,4 +1106,194 @@ test('rewriting any script of a real project as it is reports nothing, and every
         const names = Object.values<any>(p.target('Stage').variables).map((v) => v.name);
         for (const name of names.slice(0, 10)) assert.doesNotMatch(await p.use('search_project', { find: name }), /undefined|script a\d+: $/m, `${file} ${name}`);
     }
+});
+
+/** Slots with nothing to type in: under a reporter, or empty. */
+function holes(vm: any): string[] {
+    const found: string[] = [];
+    for (const t of vm.runtime.targets) {
+        const blocks = t.blocks._blocks;
+        for (const b of Object.values<any>(blocks)) {
+            if (b.shadow) continue;
+            const names = b.opcode === 'procedures_call'
+                ? JSON.parse(b.mutation.argumentids).filter((_: string, i: number) => [...b.mutation.proccode.matchAll(/%([snb])/g)][i][1] !== 'b')
+                : ((catalog.blocks as any)[b.opcode]?.inputs ?? []).filter((i: any) => i.shadowOpcode).map((i: any) => i.name);
+            for (const name of names) if (!blocks[b.inputs[name]?.shadow]?.shadow) found.push(`${t.getName()} ${b.opcode}.${name}`);
+        }
+    }
+    return found;
+}
+
+const SLOTS = `define("move %s at %n if %b", (a, n, yes) => {
+  say(a);
+});
+whenFlagClicked(() => {
+  call("move %s at %n if %b", itemOfList(3, lists.things), vars.count, greaterThan(vars.count, 1));
+  call("move %s at %n if %b", "typed", 5, greaterThan(1, 2));
+  goToXY(vars.count, vars.count + random(1, 2) * 3);
+  say(join(vars.count, join("a", "b")));
+  goTo(join("a", "b"));
+  switchCostumeTo(vars.count);
+  startSound(join("a", "b"));
+  broadcast(join("a", "b"));
+  wait(itemOfList(vars.count, lists.things));
+  repeat(vars.count, () => { createCloneOf(join("a", "b")); });
+  addToList(answer(), lists.things);
+});`;
+
+test('slots: whatever is pulled out of a block, there is something to type in', async () => {
+    const p = await open(TEMPLATE, { blockSpecs: {} }); // What the edit itself writes, without the app's safety net.
+    await p.use('create_variable', { name: 'count', global: true });
+    await p.use('create_variable', { name: 'things', list: true, global: true });
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: SLOTS }] });
+    assert.deepEqual(holes(p.vm), []);
+
+    // What was typed stays under what takes its place.
+    const script = (await p.scripts('Sprite1')).find((s) => s.code.includes('typed'))!;
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: script.id, rev: script.rev, code: script.code.replace('"typed", 5', 'vars.count, round(2)').replace('goToXY(vars.count', 'goToXY(round(1)') }] });
+    assert.deepEqual(holes(p.vm), []);
+    const { _blocks: blocks } = p.target('Sprite1').blocks as any;
+    const under = Object.values<any>(blocks).filter((b) => b.opcode === 'procedures_call').flatMap((b) => Object.values<any>(b.inputs).map((i) => i.shadow && Object.values<any>(blocks[i.shadow].fields)[0].value));
+    assert.ok(under.includes('typed') && under.map(String).includes('5'), JSON.stringify(under));
+});
+
+test('slots: a project that lacks them gets them when it is opened, edited or undone, and runs as before', async () => {
+    const p = await open(TEMPLATE);
+    await p.use('create_variable', { name: 'count', global: true });
+    await p.use('create_variable', { name: 'things', list: true, global: true });
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: SLOTS }] });
+    const json = JSON.parse(p.vm.toJSON());
+    const read = async () => (await p.scripts('Sprite1')).map((s) => s.code.replace(/^\/\/ @.*\n/, ''));
+    const code = await read();
+    let broken = 0;
+    for (const t of json.targets) for (const b of Object.values<any>(t.blocks)) for (const [name, i] of Object.entries<any>(b.inputs ?? {})) {
+        if (i[0] !== 3) continue;
+        b.inputs[name] = broken++ % 2 ? [2, i[1]] : [1, i[1]]; // Both ways that files have it.
+        if (typeof i[2] === 'string') delete t.blocks[i[2]];
+    }
+    assert.ok(broken > 12);
+    let changed = 0;
+    p.vm.runtime.on('PROJECT_CHANGED', () => changed++);
+    for (const t of json.targets) t.sounds = [];
+    await p.vm.loadProject(JSON.stringify(json));
+    assert.deepEqual(holes(p.vm), []);
+    assert.deepEqual(await read(), code, 'reads the same');
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    assert.ok(changed > 0, 'there is something to save');
+
+    // Nothing left to do the next time, so revisions stay valid.
+    const before = p.vm.toJSON();
+    p.vm.emitWorkspaceUpdate();
+    assert.equal(p.vm.toJSON(), before);
+
+    // A hole that appeared in the meantime is gone with the next edit of its script, and with its undo.
+    const blocks = p.target('Sprite1').blocks._blocks as any;
+    const call: any = Object.values<any>(blocks).find((b) => b.opcode === 'procedures_call');
+    const [arg] = Object.values<any>(call.inputs);
+    delete blocks[arg.shadow];
+    arg.shadow = null;
+    p.target('Sprite1').blocks.resetCache();
+    const script = (await p.scripts('Sprite1')).find((s) => s.code.includes('typed'))!;
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: script.id, rev: script.rev, code: script.code.replace('"typed"', '"again"') }] });
+    assert.deepEqual(holes(p.vm), []);
+    await p.use('undo_edit');
+    assert.deepEqual(holes(p.vm), []);
+});
+
+test('slots: an empty one stays empty', async () => {
+    const p = await withScript('whenFlagClicked(() => {\n  say("hello");\n  goTo("_random_");\n});');
+    const json = JSON.parse(p.vm.toJSON());
+    for (const b of Object.values<any>(json.targets[1].blocks)) if (/looks_say|motion_goto$/.test(b.opcode)) b.inputs = {};
+    for (const t of json.targets) t.sounds = [];
+    await p.vm.loadProject(JSON.stringify(json));
+    assert.deepEqual(holes(p.vm), []);
+    assert.match((await p.scripts('Sprite1'))[0].code, /say\(""\);\n\s*goTo\(""\)/);
+});
+
+test('blocks agents write have the same form as those made in the editor', async () => {
+    const p = await open(TEMPLATE, { blockSpecs: {} });
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [
+        { code: 'define("go %s %n", { warp: true }, (a, n) => {\n  say(a);\n});' },
+        { code: 'whenFlagClicked(() => {\n  call("go %s %n", 13.5, 5);\n  goToXY(add(1, 2), 0);\n});' },
+    ] });
+    const blocks: any[] = Object.values(JSON.parse(p.vm.toJSON()).targets[1].blocks);
+    const call = blocks.find((b) => b.opcode === 'procedures_call');
+    assert.equal(call.mutation.warp, 'true', 'as its definition says');
+    assert.deepEqual(Object.values(call.inputs), [[1, [10, '13.5']], [1, [4, 5]]], 'any text can be typed over a number in %s');
+    assert.equal(typeof blocks.find((b) => b.opcode === 'motion_gotoxy').inputs.X[2][1], 'string');
+});
+
+test('an argument outside its custom block stays a block', async () => {
+    const p = await withScript();
+    const json = JSON.parse(p.vm.toJSON());
+    const { blocks } = json.targets[1];
+    const [id, say] = Object.entries<any>(blocks).find(([, b]) => b.opcode === 'looks_say')!;
+    say.inputs.MESSAGE = [3, 'stray', say.inputs.MESSAGE[1]];
+    blocks.stray = { opcode: 'argument_reporter_string_number', next: null, parent: id, inputs: {}, fields: { VALUE: ['x1', null] }, shadow: false, topLevel: false };
+    json.targets[1].sounds = json.targets[0].sounds = [];
+    await p.vm.loadProject(JSON.stringify(json));
+    const [script] = await p.scripts('Sprite1');
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: script.code.replace(/^\/\/ @.*\n/, '') }, { script: script.id, rev: script.rev, code: script.code.replace('say(', 'think(') }] });
+    const now = Object.values<any>(p.target('Sprite1').blocks._blocks);
+    assert.equal(now.filter((b) => b.opcode === 'argument_reporter_string_number' && !b.shadow && b.fields.VALUE.value === 'x1').length, 2);
+});
+
+test('two definitions of one custom block do not keep other scripts from being edited', async () => {
+    const p = await open(TEMPLATE);
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'define("go %s", (a) => {\n  say(a);\n});' }, { code: HELLO }] });
+    const json = JSON.parse(p.vm.toJSON());
+    const { blocks } = json.targets[1];
+    // Copied by hand: the same with other ids.
+    const copy = JSON.parse(JSON.stringify(blocks));
+    for (const id of Object.keys(copy)) {
+        let top = id;
+        while (copy[top].parent) top = copy[top].parent;
+        if (copy[top].opcode !== 'procedures_definition') continue;
+        const again = (x: any): any => (typeof x === 'string' && x in copy ? `${x}2` : Array.isArray(x) ? x.map(again) : x);
+        const b = copy[id];
+        blocks[`${id}2`] = { ...b, next: again(b.next), parent: again(b.parent), inputs: Object.fromEntries(Object.entries(b.inputs).map(([k, v]) => [k, again(v)])) };
+    }
+    json.targets[1].sounds = json.targets[0].sounds = [];
+    await p.vm.loadProject(JSON.stringify(json));
+    const scripts = await p.scripts('Sprite1');
+    assert.equal(scripts.filter((s) => s.code.includes('define(')).length, 2);
+    const hello = scripts.find((s) => s.code.includes('hello'))!;
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: hello.id, rev: hello.rev, code: hello.code.replace('hello', 'bye') }] });
+    assert.equal((await p.scripts('Sprite1')).filter((s) => /define\(|bye/.test(s.code)).length, 3);
+});
+
+test('what no editor would leave behind is put right when a project is opened, and only that', async () => {
+    const p = await open(TEMPLATE);
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [
+        { code: 'define("go %s", { warp: true }, (a) => {\n  say(a);\n});' },
+        { code: 'whenFlagClicked(() => {\n  call("go %s", "5");\n  wait(1);\n  moveSteps(2);\n});' },
+    ] });
+    const json = JSON.parse(p.vm.toJSON());
+    json.targets[1].sounds = json.targets[0].sounds = [];
+    const good = JSON.stringify(json);
+    const { blocks } = json.targets[1];
+    const find = (opcode: string): [string, any] => Object.entries<any>(blocks).find(([, b]) => b.opcode === opcode)!;
+    const [callId, call] = find('procedures_call');
+    call.mutation.warp = 'false';
+    call.inputs[Object.keys(call.inputs)[0]] = [1, [4, '5']];
+    find('control_wait')[1].inputs.DURATION = [1, [10, '1']];
+    find('motion_movesteps')[1].inputs.STEPS = [1, [10, 'two']]; // Not a number, so it stays.
+    const block = { next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false };
+    blocks.left = { ...block, opcode: 'operator_add', parent: callId, inputs: { NUM1: [3, 'left2', [4, '']], NUM2: [1, [4, '1']] } };
+    blocks.left2 = { ...block, opcode: 'sensing_answer', parent: 'left' };
+    blocks.lost = { ...block, opcode: 'looks_hide' };
+    blocks.name = { ...block, opcode: 'argument_reporter_string_number', fields: { VALUE: ['old', null] }, parent: find('procedures_prototype')[0], shadow: true };
+    await p.vm.loadProject(JSON.stringify(json));
+    const { _blocks: live } = p.target('Sprite1').blocks as any;
+    assert.deepEqual(['left', 'left2', 'lost', 'name'].map((id) => id in live), [false, false, true, true]);
+    const now = JSON.parse(p.vm.toJSON()).targets[1].blocks;
+    const nowCall: any = Object.values<any>(now).find((b) => b.opcode === 'procedures_call');
+    assert.equal(nowCall.mutation.warp, 'true');
+    assert.deepEqual(Object.values(nowCall.inputs), [[1, [10, '5']]]);
+    const inputs = (opcode: string) => Object.values<any>(Object.values<any>(now).find((b) => b.opcode === opcode).inputs)[0];
+    assert.deepEqual(inputs('control_wait'), [1, [5, '1']]);
+    assert.deepEqual(inputs('motion_movesteps'), [1, [10, 'two']]);
+
+    await p.vm.loadProject(good);
+    assert.deepEqual(JSON.parse(p.vm.toJSON()).targets[1].blocks, JSON.parse(good).targets[1].blocks, 'nothing to put right, nothing changed');
 });

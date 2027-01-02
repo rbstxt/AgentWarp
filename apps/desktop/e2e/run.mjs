@@ -387,7 +387,7 @@ try {
     const before = await drawn();
     assert.deepEqual([before.halfDrawn, before.strays], [0, 0]);
     const caller = (await read(sprite)).find((s) => s.code.includes('call('));
-    assert.match(caller.code, /1, 2, undefined, 4, 5\)/);
+    assert.match(caller.code, /"1", "2", undefined, "4", "5"\)/);
     await sleep(1500);
     screenshot('custom-block');
 
@@ -425,6 +425,39 @@ try {
     assert.ok((await mcp.tool('undo_edit')).ok);
     assert.ok((await mcp.tool('undo_edit')).ok);
     return `${before.blocks} blocks, all drawn`;
+  });
+
+  await step('pulling a reporter out of an argument leaves a slot to type in', async () => {
+    const live = connect(env.AGENTWARP_LIVE_FILE).call;
+    const snapshot = await live('snapshot', {sprite});
+    const block = {next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false};
+    // Without slots, as AgentWarp 0.4.0 wrote it.
+    const call = {top: 'e2eCall', comments: {}, blocks: {
+      e2eCall: {
+        ...block, opcode: 'procedures_call', topLevel: true, x: 40, y: 900, inputs: {e2eArg: [2, 'e2eReporter']},
+        mutation: {tagName: 'mutation', children: [], proccode: 'pull from %s', argumentids: '["e2eArg"]', warp: 'false'}
+      },
+      e2eReporter: {...block, opcode: 'operator_add', parent: 'e2eCall', inputs: {NUM1: [2, 'e2eAnswer'], NUM2: [1, [4, '2']]}},
+      e2eAnswer: {...block, opcode: 'sensing_answer', parent: 'e2eReporter'}
+    }};
+    await live('apply', {targetId: snapshot.target.id, ops: [{remove: null, add: call}]});
+    const slots = await page.evaluate(() => {
+      const workspace = window.ScratchBlocks.getMainWorkspace();
+      return ['e2eAnswer', 'e2eReporter'].map((id) => {
+        const reporter = workspace.getBlockById(id);
+        const {targetConnection} = reporter.outputConnection;
+        reporter.unplug();
+        const left = targetConnection.targetBlock();
+        return left && left.isShadow() && left.inputList.some((input) => input.fieldRow.some((field) => field.isCurrentlyEditable && field.isCurrentlyEditable())) ? left.type : null;
+      });
+    });
+    assert.deepEqual(slots, ['math_number', 'text']);
+    await sleep(300);
+    await page.evaluate(() => {
+      const workspace = window.ScratchBlocks.getMainWorkspace();
+      for (const id of ['e2eAnswer', 'e2eReporter', 'e2eCall']) workspace.getBlockById(id).dispose();
+    });
+    await sleep(300);
   });
 
   await step('an agent\'s SVG becomes the costume on the stage', async () => {
@@ -515,7 +548,7 @@ try {
     fs.writeFileSync(path.join(folder, 'dot.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30"><circle cx="15" cy="15" r="15" fill="#ffcc00"/></svg>');
     const assets = async () => {
       const t = (await state()).targets.find((x) => x.name === sprite);
-      return {costumes: t.costumes.map((c) => c.name), revs: t.costumes.map((c) => c.rev), costume: t.costume, sounds: t.sounds};
+      return {costumes: t.costumes, costume: t.costume, sounds: t.sounds};
     };
     const edit = async (args) => {
       const result = await mcp.tool('edit_assets', {sprite, ...args});
