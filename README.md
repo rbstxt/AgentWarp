@@ -22,6 +22,9 @@ AgentWarp Desktop は、TurboWarp のエディタの中で [T3 Code](https://git
   ステージの画像も見ます。一時停止して中の値を調べることもできます。音（WAV / MP3）、画像、スプライトの追加もできます。
 - **コスチュームと音をまとめて整理します**：フォルダごとの追加、名前の一括変更、削除ができます。名前を変えると、それを使っているブロックも直ります。
   使用中のものは、うっかり消しません。まとめて1回で元に戻せます。
+- **保存と版の管理が1か所でできます**：ステージの下の「履歴」から、ファイルへの保存、名前を付けて残す、前の版に戻す、ができます。
+  保存したときと、エージェントが編集を始める前の版は自動で残ります。戻す前の状態も残るので、行き来しても失われません。
+  エージェントにも「保存して」「昨日の版に戻して」のように頼めます。
 - **作品まわりの操作もできます**：スクリプトの位置、コメント（ブロック付き・独立）、変数やリストのモニター（表示・スタイル・位置）、
   FPS・ターボモード・ユーザー名などの設定、デバッガー（ログ・ブレークポイント・1ブロックずつ実行）、拡張機能の追加と更新。
   公式ギャラリー以外の拡張機能は、TurboWarp の確認画面で許可したときだけ読み込まれます。
@@ -121,6 +124,9 @@ AgentWarp Desktop is TurboWarp's editor with [T3 Code](https://github.com/pingdo
   sprites.
 - **They tidy up costumes and sounds in bulk.** Add a whole folder, rename many at once or delete them. Blocks that use
   a renamed one follow, what scripts use is not deleted by accident, and one undo takes all of it back.
+- **Saving and earlier versions are in one place.** "History" under the stage saves to the file, keeps versions with a
+  name and goes back to one. Versions from every save and from before an agent starts editing are kept for you, and so
+  is what you had before going back. Agents can do the same when you ask.
 - **They handle the rest of the project too.** Script positions, comments (on blocks or on their own), variable and
   list monitors (visibility, style, position), settings such as FPS, turbo mode and the username, the debugger (logs,
   breakpoints, single steps), and adding or updating extensions. An extension from outside the official gallery loads

@@ -1100,6 +1100,79 @@ try {
     assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
     return gallery.text.split('\n')[0];
   });
+
+  await step('history: versions by themselves, saving to the file, and going back without losing anything', async () => {
+    const use = async (args) => {
+      const result = await mcp.tool('versions', args);
+      assert.ok(result.ok, result.text);
+      return result.text;
+    };
+    // The project has an extension of its own, so TurboWarp may ask about it whenever it loads.
+    const allowing = setInterval(() => {
+      page.click('[class*="security-manager-modal_allow-button"]', {timeout: 200}).catch(() => {});
+    }, 500);
+    const saved = path.join(temporary, 'saved.sb3');
+    await app.evaluate(({dialog}, filePath) => {
+      dialog.showSaveDialog = async () => ({canceled: false, filePath});
+    }, saved);
+    assert.match(await use({action: 'list'}), /before agent edits/, 'the first edit of an agent left a version');
+    assert.match((await mcp.tool('versions', {action: 'save'})).text, /no file yet/);
+    assert.match(await use({action: 'keep', name: 'works'}), /version \d+/);
+
+    // A person: the dialog, the first save, and a version with a name.
+    await page.click('[data-agentwarp-history]');
+    await page.waitForSelector('dialog[data-agentwarp-versions] li img[src]');
+    await until('T3 to step aside', async () => !(await t3Visible()));
+    await page.click('[data-agentwarp-save]');
+    await until('the file', async () => fs.existsSync(saved) && !(await state()).unsaved);
+    assert.equal((await state()).file, 'saved.sb3');
+    const entry = () => execFileSync('unzip', ['-p', saved, 'project.json']).toString();
+    assert.match(entry(), /e2ecalc_times/);
+    await page.fill('dialog[data-agentwarp-versions] input', 'by me');
+    await page.keyboard.press('Enter');
+    await until('the named version', async () => (await page.textContent('dialog[data-agentwarp-versions]')).includes('by me'));
+    await sleep(1000);
+    screenshot('14-history');
+    await page.keyboard.press('Escape');
+    await until('T3 to come back', t3Visible);
+
+    // Something goes wrong, is noticed, and is taken back.
+    const script = (await read(sprite)).find((s) => s.code.includes('e2ecalc_times'));
+    const broken = await mcp.tool('edit_scripts', {sprite, edits: [{script: script.id, rev: script.rev, code: null}, {code: 'whenFlagClicked(() => {\n  say("went wrong");\n});'}]});
+    assert.ok(broken.ok, broken.text);
+    assert.equal((await state()).unsaved, true);
+    const named = (await use({action: 'list'})).match(/version (\d+): .*"by me"/);
+    assert.ok(named);
+    assert.match(await use({action: 'list'}), /"works"/, 'from before the project had a file');
+    const back = await use({action: 'restore', id: Number(named[1])});
+    const other = Number(back.match(/before is version (\d+)/)[1]);
+    await until('the blocks of the version', async () => /multiply/.test(await canvasText()) && !/went wrong/.test(await canvasText()));
+    const now = await state();
+    assert.equal(now.file, 'saved.sb3', 'still the same file');
+    assert.equal(now.unsaved, true);
+    assert.equal(now.editing, sprite);
+    timeline(await mcp.tool('play', {start: true, watch: ['clicks'], steps: [{until: 'clicks = 63', timeout: 8000}]}));
+    assert.ok((await mcp.tool('control', {action: 'stop'})).ok);
+
+    // And back again, by hand this time.
+    await page.click('[data-agentwarp-history]');
+    await page.click(`dialog[data-agentwarp-versions] li[data-version="${other}"] button`);
+    await until('the state from before', async () => /went wrong/.test(await canvasText()) && !(await page.$('[class*="loader_background"]')));
+    await until('T3 after the loading screen', t3Visible);
+    // Nobody told the agent, so it has to look again before it does anything.
+    const unaware = await mcp.tool('versions', {action: 'save'});
+    assert.equal(unaware.ok, false, unaware.text);
+    assert.match(unaware.text, /Read the state again/);
+    assert.equal((await state()).unsaved, true);
+    assert.doesNotMatch(entry(), /went wrong/, 'the file waits');
+    assert.match(await use({action: 'save'}), /Saved to saved\.sb3/);
+    assert.match(entry(), /went wrong/);
+    assert.equal((await state()).unsaved, false);
+    await sleep(1000);
+    screenshot('15-restored');
+    clearInterval(allowing);
+    return (await use({action: 'list'})).split('\n').length + ' lines';
+  });
 } catch (error) {
   failed = true;
   console.error(error);

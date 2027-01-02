@@ -4,10 +4,13 @@ import upstreamMeta from 'scratch-gui/src/addons/generated/upstream-meta.json';
 import AddonHooks from 'scratch-gui/src/addons/hooks';
 import AddonSettings from 'scratch-gui/src/addons/settings-store-singleton';
 import {getRunningThread, isPaused, setPaused, singleStep} from 'scratch-gui/src/addons/addons/debugger/module.js';
+import {openRestorePointModal} from 'scratch-gui/src/reducers/modals';
 import {setUsername, setUsernameInvalid} from 'scratch-gui/src/reducers/tw';
 import sb3 from 'scratch-vm/src/serialization/sb3';
 import {LiveEditor} from './live-core.mjs';
 import installPane from './pane';
+import makeVersions from './versions';
+import makeVersionsDialog from './versions-dialog';
 
 const getBlockly = () => window.ScratchBlocks || AddonHooks.blockly || null;
 const getWorkspace = () => {
@@ -55,7 +58,15 @@ window.agentwarpSetAddon = setAddonEnabled; // for e2e/run.mjs
 
 const start = (store) => {
   const getGUI = () => store.getState().scratchGui;
+  const versions = makeVersions(store);
+  const versionsDialog = makeVersionsDialog({
+    versions,
+    getLocale: () => store.getState().locales.locale,
+    getTitle: () => getGUI().projectTitle,
+    openRestorePoints: () => store.dispatch(openRestorePointModal())
+  });
   const pane = installPane({
+    onVersions: () => versionsDialog.open(),
     getLocale: () => store.getState().locales.locale,
     isRtl: () => store.getState().locales.isRtl,
     getWorkspace,
@@ -77,6 +88,7 @@ const start = (store) => {
       }
     },
     getTitle: () => getGUI().projectTitle,
+    versions,
     onJournal: (count) => pane.setEdits(count)
   });
   // Something in the editor went to another tab, for example to show a block or an asset.

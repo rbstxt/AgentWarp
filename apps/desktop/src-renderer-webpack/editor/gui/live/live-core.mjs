@@ -26,6 +26,8 @@ export {LiveError, hash, reachable, scriptRev};
 
 const ALLOWED_VARIABLE_TYPES = ['', 'list', 'broadcast_msg'];
 const MAX_JOURNAL = 200;
+/** What changes the project. There is a version from before the first of these. */
+const EDITS = new Set(['apply', 'writeCostume', 'createVariable', 'addBitmap', 'editAssets', 'createSprite', 'arrange', 'setMonitors', 'setSettings', 'loadExtension']);
 
 /** Why this text is not acceptable as a costume, or null. */
 export const svgProblem = (svg) => {
@@ -99,6 +101,7 @@ export class LiveEditor {
    *   The debugger's pause and step buttons
    * @param {object} [options.monitorView] How monitors look on the screen (see index.js)
    * @param {{get: () => string, set: (name: string) => void}} [options.username]
+   * @param {object} [options.versions] Saving and earlier versions (see versions.js)
    * @param {number} [options.busyTimeout] How long to wait for the human to finish a drag, in ms
    */
   constructor (options) {
@@ -110,6 +113,7 @@ export class LiveEditor {
     this.onJournal = options.onJournal || (() => {});
     this.busyTimeout = options.busyTimeout === undefined ? 8000 : options.busyTimeout;
     this.pauser = options.pauser || null;
+    this.versions = options.versions || null;
     this.monitorView = options.monitorView || {size: () => null, settle: async () => {}, move: () => {}};
     this.username = options.username || {
       get: () => this.vm.runtime.ioDevices.userData.getUsername(),
@@ -182,18 +186,41 @@ export class LiveEditor {
       setSettings: () => this.setSettings(params),
       extensions: () => this.extensions(params),
       loadExtension: () => this.loadExtension(params),
-      debug: () => this.debug(params)
+      debug: () => this.debug(params),
+      versions: () => this._versions(async (v) => ({...v.status(), ...await v.list()})),
+      keepVersion: () => this._versions(async (v) => ({id: await v.keep(String(params.name || '').slice(0, 100), 'agent')})),
+      restoreVersion: () => this._versions(async (v) => {
+        await this._untilIdle();
+        return v.restore(params.id, 'agent');
+      }),
+      saveFile: () => this._versions(async (v) => {
+        await this._untilIdle();
+        return v.save();
+      })
     };
     const run = async () => {
       if (!has(METHODS, method)) throw new LiveError('unknown-method', `unknown method ${method}`);
       if (params.session && params.session !== this.session) {
-        throw new LiveError('project-changed', 'Another project was opened in the editor since you last looked. Read the state again before editing.');
+        throw new LiveError('project-changed', 'Another project, or another version of this one, was opened in the editor since you last looked. Read the state again before editing.');
       }
-      return METHODS[method]();
+      if (!this.versions || !EDITS.has(method)) return METHODS[method]();
+      await this.versions.beforeEdit();
+      try {
+        return await METHODS[method]();
+      } finally {
+        this.versions.afterEdit();
+      }
     };
     const result = this.queue.then(run);
     this.queue = result.catch(() => {});
     return result;
+  }
+
+  async _versions (run) {
+    if (!this.versions) throw new LiveError('no-versions', 'Versions are not available.');
+    const result = await run(this.versions);
+    // Loading a version starts a new session, which this caller knows about.
+    return {...result, session: this.session};
   }
 
   // ---- Reading ----
@@ -264,6 +291,7 @@ export class LiveEditor {
     return {
       session: this.session,
       title: this.getTitle(),
+      ...(this.versions ? this.versions.status() : {}),
       running: this._running(),
       paused: this._paused(),
       engine: runtime.compilerOptions.enabled && runtime.compilerOptions.wasm ? 'webassembly' : 'scratch-vm',
