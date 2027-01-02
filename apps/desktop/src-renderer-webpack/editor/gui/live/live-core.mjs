@@ -7,7 +7,7 @@
 // Three rules protect the human's work:
 //  - Every script and costume has a revision (a hash of its contents). An edit names the revision
 //    the agent read; if the human changed it since, the edit is refused and nothing is touched.
-//  - Edits wait while the human is dragging blocks or typing in a field.
+//  - Edits wait while the human is dragging blocks or typing in a field of a script they change.
 //  - Agent edits are kept in a journal of their own. undo() puts back exactly what the agent
 //    changed, and only where nobody has edited it since.
 //
@@ -406,25 +406,40 @@ export class LiveEditor {
 
   // ---- Waiting for the human ----
 
-  _isBusy () {
+  /**
+   * Whether the user has their hands on something an edit would touch.
+   * @param {{target: object, tops: Set<string>}} [scope] What the edit touches, if it is only these scripts
+   */
+  _isBusy (scope) {
     const Blockly = this.getBlockly();
     const workspace = this.getWorkspace();
     if (!Blockly || !workspace) return false;
+    // Scripts of another sprite are not on the screen.
+    if (scope && scope.target !== this.vm.editingTarget) return false;
     if (workspace.isDragging && workspace.isDragging()) return true;
     const flyout = workspace.getFlyout && workspace.getFlyout();
     if (flyout && flyout.getWorkspace && flyout.getWorkspace().isDragging && flyout.getWorkspace().isDragging()) return true;
-    return !!(Blockly.WidgetDiv && Blockly.WidgetDiv.isVisible && Blockly.WidgetDiv.isVisible());
+    if (!(Blockly.WidgetDiv && Blockly.WidgetDiv.isVisible && Blockly.WidgetDiv.isVisible())) return false;
+    // Typing in one script does not get in the way of changing another.
+    const field = Blockly.WidgetDiv.owner_;
+    const block = field && field.sourceBlock_;
+    if (!scope || !block || block.workspace !== workspace || !block.getRootBlock) return true;
+    return scope.tops.has(block.getRootBlock().id);
   }
 
-  async _untilIdle () {
+  async _untilIdle (scope) {
     const end = Date.now() + this.busyTimeout;
     for (;;) {
-      if (!this._isBusy()) {
+      if (!this._isBusy(scope)) {
         // The workspace reports changes to the VM asynchronously; let those arrive first.
         await wait(20);
-        if (!this._isBusy()) return;
+        if (!this._isBusy(scope)) return;
       }
-      if (Date.now() > end) throw new LiveError('busy', 'The user is dragging a block or typing in one right now. Nothing was changed; try again in a moment.');
+      if (Date.now() > end) {
+        throw new LiveError('busy', scope ?
+          'The user is dragging a block, or typing in a script that this edit changes. Nothing was changed. Do something else first, then send the edit again; do not ask them to stop.' :
+          'The user is dragging a block or typing in one right now. Nothing was changed; try again in a moment.');
+      }
       await wait(100);
     }
   }
@@ -440,7 +455,11 @@ export class LiveEditor {
    * @param {string} [params.label]
    */
   async apply (params) {
-    await this._untilIdle();
+    // A new variable changes the palette, so that waits for everything.
+    await this._untilIdle(params.variables && params.variables.length ? undefined : {
+      target: this._target(params),
+      tops: new Set(params.ops.filter((op) => op.remove).map((op) => op.remove.top))
+    });
     const target = this._target(params);
     const before = this._serialized(target);
     const ops = params.ops.map((op) => ({
@@ -530,6 +549,11 @@ export class LiveEditor {
       };
       // Only a workspace on the screen has a palette to add the "return" block to.
       workspace.enableProcedureReturns = () => {};
+      // Its own way to do this also closes the menu or text box the user has open.
+      workspace.clear = function () {
+        while (this.topBlocks_.length) this.topBlocks_[0].dispose();
+        this.variableMap_.clear();
+      };
       Blockly.Events.disable();
       try {
         Blockly.Xml.domToBlock(this._scriptDom(blocks, op.add.top, {}), workspace);

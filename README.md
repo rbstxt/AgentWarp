@@ -36,6 +36,7 @@ AgentWarp Desktop は、TurboWarp のエディタの中で [T3 Code](https://git
   境界線をドラッグすると幅が変わり、「ブロックパレット」を押すと元に戻ります。
 - **T3 を大きく表示できます**：タブの右の「⤢」で、メニューバーより下の全体に広がります。「⤡」で元に戻ります。
 - **自分の編集が優先されます**：エージェントが読んだ後に自分が変えたスクリプトは上書きされません。
+  同じスクリプトでも別の場所なら両方が残り、同じ行が重なったときはエージェントが両方の変更を見てやり直します。
   「↶ AIの編集」ボタンは、エージェントの変更だけを元に戻します。
 
 ### 使い始める
@@ -139,7 +140,8 @@ AgentWarp Desktop is TurboWarp's editor with [T3 Code](https://github.com/pingdo
 - **Or where the block palette is.** "T3 Code" below the block categories swaps the palette for T3. Drag the border to
   change its width; "Block palette" brings the palette back.
 - **T3 can fill the window.** "⤢" next to the tabs spreads it over everything below the menu bar; "⤡" puts it back.
-- **Your edits win.** A script you changed after the agent read it is never overwritten. The "↶ AI edits"
+- **Your edits win.** What you changed after the agent read a script is never overwritten. Changes in different places
+  of one script are both kept; where they overlap, the agent sees both sides and redoes its own. The "↶ AI edits"
   button undoes the agent's changes only.
 
 ### Getting started

@@ -300,6 +300,28 @@ try {
     return refused.text.split('\n')[0];
   });
 
+  await step('typing in one script does not hold up changes to another, and stays open', async () => {
+    const added = await mcp.tool('edit_scripts', {sprite, edits: [{code: 'whenKeyPressed("9", () => {\n  say("other script");\n});'}]});
+    assert.ok(added.ok, added.text);
+    const other = (await read(sprite)).find((s) => s.code.includes('other script'));
+    const field = page.locator('.blocklyWorkspace .blocklyBlockCanvas .blocklyEditableText', {hasText: 'by hand'}).first();
+    await field.click();
+    await page.waitForSelector('.blocklyHtmlInput');
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('by hand');
+    const began = Date.now();
+    const edit = await mcp.tool('edit_scripts', {sprite, edits: [{script: other.id, replace: [{old: '"other script"', new: '"changed meanwhile"'}]}]});
+    assert.ok(edit.ok, edit.text);
+    const took = Date.now() - began;
+    assert.ok(await page.locator('.blocklyHtmlInput').isVisible(), 'the text box is still open');
+    await page.keyboard.press('Enter');
+    assert.ok((await canvasText()).includes('changed meanwhile'));
+    assert.ok((await canvasText()).includes('by hand'));
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    return `${took} ms`;
+  });
+
   await step('a dragged block stays in the code area next to T3, and may leave it next to the sprites', async () => {
     const top = page.locator('.blocklyWorkspace .blocklyBlockCanvas > .blocklyDraggable', {hasText: 'by hand'}).first();
     const start = await top.boundingBox();
