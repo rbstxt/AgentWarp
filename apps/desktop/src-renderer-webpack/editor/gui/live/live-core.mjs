@@ -21,6 +21,7 @@ import {settingsMethods} from './live-settings.mjs';
 import {extensionMethods} from './live-extensions.mjs';
 import {debugMethods} from './live-debug.mjs';
 import {copyMethods} from './live-copy.mjs';
+import {identityMethods} from './live-identity.mjs';
 import {assetMethods} from './live-assets.mjs';
 
 export {LiveError, hash, reachable, scriptRev};
@@ -97,6 +98,7 @@ export class LiveEditor {
    * @param {() => object|null} [options.getBlockly] ScratchBlocks, or null while there is none
    * @param {() => object|null} [options.getWorkspace] The main workspace, or null
    * @param {() => string} [options.getTitle] Project title
+   * @param {() => boolean} [options.isReady] Whether a project is there, and not being loaded
    * @param {(count: number) => void} [options.onJournal] Called when the number of undoable edits changes
    * @param {{isPaused: () => boolean, setPaused: (paused: boolean) => void, singleStep: () => void, enableDebugger: () => void}} [options.pauser]
    *   The debugger's pause and step buttons
@@ -112,6 +114,7 @@ export class LiveEditor {
     this.getBlockly = options.getBlockly || (() => null);
     this.getWorkspace = options.getWorkspace || (() => null);
     this.getTitle = options.getTitle || (() => '');
+    this.isReady = options.isReady || (() => true);
     this.onJournal = options.onJournal || (() => {});
     this.busyTimeout = options.busyTimeout === undefined ? 8000 : options.busyTimeout;
     this.maxPlay = options.maxPlay || MAX_PLAY;
@@ -139,6 +142,7 @@ export class LiveEditor {
     this._watchDebugger();
     this._watchChanges();
     this._watchButtons();
+    this._watchIdentity();
     this.newSession();
     this.queue = Promise.resolve();
     this.vm.runtime.on('PROJECT_LOADED', () => {
@@ -170,6 +174,8 @@ export class LiveEditor {
   call (method, params = {}) {
     const METHODS = {
       state: () => this.state(),
+      identity: () => this.identity(),
+      newIdentity: () => this.newIdentity(),
       snapshot: () => this.snapshot(params),
       costume: () => this.costume(params),
       apply: () => this.apply(params),
@@ -209,6 +215,7 @@ export class LiveEditor {
       if (params.session && params.session !== this.session) {
         throw new LiveError('project-changed', 'Another project, or another version of this one, was opened in the editor since you last looked. Read the state again before editing.');
       }
+      if (EDITS.has(method)) this._identify();
       if (!this.versions || !EDITS.has(method)) return METHODS[method]();
       await this.versions.beforeEdit();
       try {
@@ -297,6 +304,7 @@ export class LiveEditor {
     return {
       session: this.session,
       title: this.getTitle(),
+      id: this.projectId,
       ...(this.versions ? this.versions.status() : {}),
       running: this._running(),
       paused: this._paused(),
@@ -1339,4 +1347,4 @@ export class LiveEditor {
   }
 }
 
-Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods, assetMethods, copyMethods);
+Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods, assetMethods, copyMethods, identityMethods);

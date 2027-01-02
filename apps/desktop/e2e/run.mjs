@@ -396,7 +396,7 @@ try {
     assert.match(shifted.text, /passes 4 argument/);
 
     // Past the checks on the text: the editor itself has to refuse.
-    const live = connect(env.AGENTWARP_LIVE_FILE);
+    const live = connect(env.AGENTWARP_LIVE_FILE).call;
     const snapshot = await live('snapshot', {sprite});
     const block = {next: null, parent: null, fields: {}, shadow: false, topLevel: true, x: 0, y: 0};
     const bad = {top: 'e2eBad', comments: {}, blocks: {e2eBad: {...block, opcode: 'control_wait_until', inputs: {CONDITION: [1, [10, '50']]}}}};
@@ -645,6 +645,37 @@ try {
     await page.locator('[class*="stop-all_stop-all"]').first().click();
     assert.match((await taken).text, /STOPPED: The user clicked stop/);
     return `edit to result ${took} ms; ${result.text.match(/"frameMs":\{[^}]*\}/)[0]}`;
+  });
+
+  await step('agents work in several projects side by side, whichever window is in front', async () => {
+    const file = path.join(temporary, 'Second.sb3');
+    fs.copyFileSync(path.resolve(root, '../../packages/cli/template.sb3'), file);
+    const title = (await state()).title;
+    const opened = await mcp.tool('projects', {action: 'open', project: file});
+    assert.ok(opened.ok, opened.text);
+    const second = Number(/open-(\d+)/.exec(opened.text)[1]);
+    assert.match((await mcp.tool('projects')).text, /Second\.sb3/);
+    assert.equal((await state()).title, title, 'opening does not change which project is worked on');
+    await app.evaluate(({BrowserWindow}, id) => BrowserWindow.fromId(id).focus(), second);
+    await sleep(500);
+    assert.equal((await state()).title, title, 'nor does the window in front');
+
+    const add = (project, text) => mcp.tool('edit_scripts', {...(project ? {project} : {}), sprite: project ? 'Sprite1' : 'Button', edits: [{code: `whenKeyPressed("z", () => {\n  say("${text}");\n});`}]});
+    const both = await Promise.all([add(file, 'in the second'), add(null, 'in the first')]);
+    for (const result of both) assert.ok(result.ok, result.text);
+    const code = async (args) => (await mcp.tool('read_scripts', args)).text;
+    assert.match(await code({project: file, sprite: 'Sprite1'}), /in the second/);
+    assert.doesNotMatch(await code({sprite: 'Button'}), /in the second/);
+    assert.match(await code({sprite: 'Button'}), /in the first/);
+    const plays = await Promise.all([file, undefined].map((project) => mcp.tool('play', {...(project ? {project} : {}), start: true, watch: ['timer'], steps: [{wait: 300}]})));
+    for (const result of plays) timeline(result);
+    const list = (await mcp.tool('projects')).text;
+    assert.equal(new Set(list.match(/id [a-z0-9]{20}/g)).size, 2, list);
+
+    await app.evaluate(({BrowserWindow}, id) => BrowserWindow.fromId(id).destroy(), second);
+    assert.equal((await add(file, 'too late')).ok, false);
+    assert.ok((await mcp.tool('undo_edit')).ok);
+    return list.split('\n')[1];
   });
 
   await step('paused, the project stands still and can still be looked at', async () => {

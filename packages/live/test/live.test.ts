@@ -15,7 +15,7 @@ import { LiveEditor, svgProblem } from '../../../apps/desktop/src-renderer-webpa
 import { createTools, describeError } from '../tools.ts';
 import { planEdits, readScripts } from '../project-text.ts';
 import { openProjectFile } from '../sb3-file.ts';
-import { saveSb3File } from '../../core/sb3.ts';
+import { loadSb3File, saveSb3File } from '../../core/sb3.ts';
 
 const require = createRequire(new URL('../../../tools/vmrun/package.json', import.meta.url));
 const sb3 = require('scratch-vm/src/serialization/sb3');
@@ -329,9 +329,10 @@ test('a project in a file is read without opening it', async () => {
     // The open project is still what edits go to.
     await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, replace: [{ old: 'hello', new: 'bye' }] }] });
     await assert.rejects(p.use('read_scripts', { project, sprite: 'Nobody' }), { code: 'no-target' });
-    await assert.rejects(p.use('get_state', { project: 'relative.sb3' }), { code: 'bad-file' });
+    await assert.rejects(p.use('get_state', { project: 'nowhere.sb3' }), { code: 'bad-file' });
     await assert.rejects(p.use('get_state', { project: '/nowhere/x.sb3' }), { code: 'bad-file' });
-    await assert.rejects(p.use('get_state', { project: `${ROOT}README.md` }), /not a zip/);
+    await writeFile(join(tmpdir(), 'aw-broken.sb3'), 'not a project');
+    await assert.rejects(p.use('get_state', { project: join(tmpdir(), 'aw-broken.sb3') }), /not a zip/);
 });
 
 test('two projects are compared script by script', async () => {
@@ -835,8 +836,44 @@ test('settings: change, save in the project, undo', async () => {
     assert.doesNotMatch(saved.text, /tester/);
     await p.use('undo_edit');
     assert.deepEqual(JSON.parse(await p.use('settings')).settings, before);
-    assert.equal(runtime.findProjectOptionsComment(), null);
+    // What stays is the id of the project.
+    assert.match(runtime.findProjectOptionsComment().text, /\n\{"agentwarp":"[a-z0-9]{20}"\} \/\/ _twconfig_$/);
+    assert.equal(JSON.parse(await p.use('settings')).savedInProject, false);
     for (const changes of [{ framerate: 1000 }, { turbo: 'yes' }, { username: 'a b' }, { speed: 1 }]) await assert.rejects(p.use('settings', { changes }), { code: 'bad-setting' });
+});
+
+test('a project keeps its id: through edits, stored settings, saving and loading', async () => {
+    const p = await open(TEMPLATE);
+    const id = async () => ((await p.call('identity')) as any).id;
+    assert.equal(await id(), null, 'reading leaves no trace');
+    await p.use('read_scripts', { sprite: 'Sprite1' });
+    assert.equal(p.vm.runtime.findProjectOptionsComment(), null);
+    await p.use('create_variable', { name: 'n' });
+    const mine = await id();
+    assert.match(mine, /^[a-z0-9]{20}$/);
+    await p.use('create_variable', { name: 'm' });
+    p.vm.setFramerate(60);
+    p.vm.runtime.storeProjectOptions(); // the user's "store settings in project"
+    assert.match(p.vm.runtime.findProjectOptionsComment().text, /"framerate":60/);
+    assert.equal(await id(), mine);
+
+    const dir = await mkdtemp(join(tmpdir(), 'aw-id-'));
+    try {
+        await saveSb3File(join(dir, 'copy.sb3'), JSON.stringify(sb3.serialize(p.vm.runtime)), new Map());
+        const json = JSON.parse((await loadSb3File(join(dir, 'copy.sb3'))).projectText);
+        const q = await open(TEMPLATE);
+        q.target('Stage').comments = {};
+        for (const [key, c] of Object.entries<any>(json.targets[0].comments)) q.target('Stage').createComment(key, null, c.text, c.x, c.y, c.width, c.height, c.minimized);
+        q.vm.runtime.parseProjectOptions();
+        q.vm.runtime.emit('PROJECT_LOADED');
+        assert.equal(((await q.call('identity')) as any).id, mine);
+        assert.equal(q.vm.runtime.frameLoop.framerate, 60, 'TurboWarp still reads its settings');
+        const other: any = await q.call('newIdentity');
+        assert.notEqual(other.id, mine);
+        assert.match(q.vm.runtime.findProjectOptionsComment().text, /"framerate":60/);
+    } finally {
+        await rm(dir, { recursive: true });
+    }
 });
 
 /** What the debugger addon does when it starts. */

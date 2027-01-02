@@ -1,8 +1,8 @@
 /** The tools T3 Code's agents get for the project that is open in AgentWarp. */
 import { readdir, readFile, stat } from 'node:fs/promises';
-import { basename, extname, isAbsolute, join } from 'node:path';
+import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { makeId } from '../core/ids.ts';
-import { LiveError, type Call } from './connection.ts';
+import { describe, LiveError, nameOf, samePath, type Call, type Connection } from './connection.ts';
 import type { BlockSpec } from '../core/catalog/index.ts';
 import { EditError, placeComment, planEdits, readBlock, readComments, readScripts, readStatements, tidyPlaces, type CommentText, type EditRequest, type ScriptText, type Snapshot } from './project-text.ts';
 import { compareProjects } from './compare.ts';
@@ -29,7 +29,7 @@ const number = (description: string) => ({ type: 'number', description });
 const object = (properties: Record<string, unknown>, required: string[] = []) => ({ type: 'object', properties, required, additionalProperties: false });
 const readOnly = { readOnlyHint: true, openWorldHint: false };
 const WHERE = { type: 'string', enum: ['editor', 'test'], description: 'Default: editor' };
-const PROJECT = string('Absolute path of an .sb3 file to read instead of the open project. It is not opened or changed');
+const PROJECT = string('Which project: id, name ("open-2") or file, from projects. Default: the chosen one. A file that is not open can be read, and is not changed');
 const SPRITE = string('Sprite name, or "Stage". Default: the sprite the user is editing');
 
 const image = (dataUrl: string): Content => {
@@ -249,23 +249,58 @@ function resolveEdits(edits: ScriptEdit[], scripts: ScriptText[], read?: Map<str
 interface Seen {
     scripts: Map<string, ScriptText>;
     costumes: Map<string, string>;
+    /** Of the project this was in. */
+    session: string;
 }
 
-export function createTools(call: Call): Tool[] {
+/** These read projects in files as well. */
+const READERS = new Set(['get_state', 'read_scripts', 'search_project', 'read_costume']);
+/** These say themselves which projects they are about. */
+const CHOOSERS = new Set(['projects', 'compare_projects']);
+
+/** Only for tests: one project, without an app around it. */
+const alone = (call: Call): Connection => ({
+    call, folder: process.cwd(), list: async () => [], find: async () => null, choose: () => {},
+    open: async () => { throw new LiveError('not-running', 'No app.'); },
+    target: async () => ({ window: 1, id: null, title: '', file: null }), in: (_, run) => run(),
+});
+
+export function createTools(to: Connection | Call): Tool[] {
+    const connection = typeof to === 'function' ? alone(to) : to;
+    return projectTools(connection).map((tool) => {
+        if (CHOOSERS.has(tool.name)) return tool;
+        const { properties, ...schema } = tool.inputSchema as any;
+        return {
+            ...tool,
+            inputSchema: { ...schema, properties: { project: READERS.has(tool.name) ? PROJECT : string('Which open project: id, name ("open-2") or file, from projects. Default: the chosen one'), ...properties } },
+            async run({ project, ...args } = {} as any) {
+                if (project === undefined) return connection.in(await connection.target(), () => tool.run(args));
+                if (typeof project !== 'string' || !project) throw new LiveError('which-project', 'project must be an id, a name like "open-2" or a file.');
+                const open = await connection.find(project);
+                if (open) return connection.in(open, () => tool.run(args));
+                if (!/\.sb3$/i.test(project)) throw new LiveError('which-project', `No open project is called ${JSON.stringify(project)}. Look with projects.`);
+                const file = resolve(connection.folder, project);
+                if (READERS.has(tool.name)) return tool.run({ ...args, project: file });
+                throw new LiveError('which-project', `${file} is not open. Open it with projects, action open, to work on it.`);
+            },
+        };
+    });
+}
+
+function projectTools(connection: Connection): Tool[] {
+    const { call } = connection;
     /** What this agent saw last, per sprite, to report what changed since. */
-    let session: string | undefined;
     const seen = new Map<string, Seen>();
 
     const load = async (sprite?: string): Promise<{ snapshot: Snapshot; scripts: ScriptText[] }> => {
         const snapshot: Snapshot = await call('snapshot', sprite ? { sprite } : {});
-        if (snapshot.session !== session) {
-            seen.clear();
-            session = snapshot.session;
-        }
+        // The project was loaded again: what was seen before says nothing any more.
+        if (seen.get(snapshot.target.id)?.session !== snapshot.session) seen.delete(snapshot.target.id);
         return { snapshot, scripts: readScripts(snapshot) };
     };
     const remember = (snapshot: Snapshot, scripts: ScriptText[]) => {
         seen.set(snapshot.target.id, {
+            session: snapshot.session,
             scripts: new Map(scripts.map((s) => [s.id, s])),
             costumes: new Map(snapshot.target.costumes.map((c: any) => [c.name, c.assetId])),
         });
@@ -306,6 +341,52 @@ export function createTools(call: Call): Tool[] {
     };
 
     return [
+        {
+            name: 'projects',
+            description: [
+                'The projects that are open in AgentWarp, each in a window of its own, and which one you work on. What the user looks at does not matter: you stay with your project, and several agents can work in different ones side by side.',
+                'list: all open projects with id, name and file, and the other .sb3 files in your folder.',
+                'choose: the project for all calls that do not name one. Give project (id, name or file), or folder: then paths start there, and the project that is open from it is chosen.',
+                'open: open an .sb3 in a window of its own, behind what the user is doing. It is not chosen by that; name it with project, or choose it.',
+                'To work on several at once, give every call its project instead of choosing back and forth.',
+            ].join('\n'),
+            inputSchema: object({
+                action: { type: 'string', enum: ['list', 'choose', 'open'], description: 'Default: list' },
+                project: string('For choose: id, name like "open-2", or file. For open: the .sb3 file'),
+                folder: string('For choose: a folder on this computer'),
+            }),
+            async run({ action = 'list', project, folder } = {} as any) {
+                if (action === 'choose') {
+                    if ((project === undefined) === (folder === undefined)) throw new LiveError('which-project', 'Give either project or folder.');
+                    if (folder !== undefined) {
+                        const path = resolve(connection.folder, folder);
+                        if (!(await stat(path).catch(() => null))?.isDirectory()) throw new LiveError('bad-file', `${path} is not a folder.`);
+                        connection.folder = path;
+                        connection.choose(null);
+                    } else {
+                        const found = await connection.find(project);
+                        if (!found) throw new LiveError('which-project', `No open project is called ${JSON.stringify(project)}.${/\.sb3$/i.test(project) ? ' Open it with action open first.' : ''}`);
+                        connection.choose(found);
+                    }
+                } else if (action === 'open') {
+                    if (typeof project !== 'string' || !project) throw new LiveError('which-project', 'Give project, the .sb3 file to open.');
+                    return text(`Open: ${describe(await connection.open(resolve(connection.folder, project)))}`);
+                } else if (action !== 'list') {
+                    throw new LiveError('bad-action', 'action must be "list", "choose" or "open".');
+                }
+                const all = await connection.list();
+                const chosen = await connection.target().catch(() => null);
+                const files = (await readdir(connection.folder).catch(() => [])).filter((f) => /\.sb3$/i.test(f) && !f.startsWith('.')).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+                const closed = files.filter((f) => !all.some((p) => p.file && samePath(p.file, join(connection.folder, f))));
+                return text([
+                    all.length ? 'Open projects:' : 'No project is open in AgentWarp.',
+                    ...all.map((p) => `${describe(p)}${chosen && nameOf(chosen) === nameOf(p) ? '  <- yours' : ''}`),
+                    ...(all.length > 1 && !chosen ? ['None is chosen yet.'] : []),
+                    `Folder: ${connection.folder}`,
+                    ...(closed.length ? [`Not open: ${closed.slice(0, 50).join(', ')}${closed.length > 50 ? ` and ${closed.length - 50} more` : ''}`] : []),
+                ].join('\n'));
+            },
+        },
         {
             name: 'get_state',
             description: 'What is open in the AgentWarp editor right now: project, sprites and their costumes, the sprite and block the user has selected (with its code), whether the project is running, and the timer; the file it was opened from, and whether there are unsaved changes. Start here. "This block" or "here" in a request usually means the selection. With project: what is in that file.',
@@ -392,7 +473,7 @@ export function createTools(call: Call): Tool[] {
             inputSchema: object({ project: string('Absolute path of the .sb3 file that counts as before'), with: string('Absolute path of the .sb3 file that counts as after. Default: the open project') }, ['project']),
             annotations: readOnly,
             async run({ project, with: other }) {
-                return text(compareProjects(await loadAll(String(project)), await loadAll(other)));
+                return text(compareProjects(await loadAll(resolve(connection.folder, String(project))), await loadAll(other === undefined ? undefined : resolve(connection.folder, other))));
             },
         },
         {
@@ -471,9 +552,8 @@ export function createTools(call: Call): Tool[] {
             inputSchema: object({ sprite: SPRITE }),
             annotations: readOnly,
             async run({ sprite }) {
-                const previousSession = session;
                 const { snapshot, scripts } = await load(sprite);
-                const before = previousSession === snapshot.session ? seen.get(snapshot.target.id) : undefined;
+                const before = seen.get(snapshot.target.id);
                 remember(snapshot, scripts);
                 if (!before) return text(`This is the first look at ${snapshot.target.name}; changes from now on will be reported.`);
                 const out: string[] = [];
