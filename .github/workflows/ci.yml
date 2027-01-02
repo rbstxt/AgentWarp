@@ -56,6 +56,46 @@ jobs:
         if: ${{ !cancelled() }}
         run: node tools/vmrun/test.mjs
 
+  cli-windows:
+    name: CLI on Windows
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Let git read file names it could not write (eval/, left out below)
+        run: git config --global core.protectNTFS false
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/eval/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Install dependencies
+        run: |
+          for d in packages/core formats/ts tools/vmrun; do
+            (cd "$d" && npm ci --ignore-scripts)
+          done
+      - name: File names and imports
+        run: node --test packages/core/test/import-file.test.ts packages/core/test/portable-paths.test.ts
+      - name: Make, check, run and convert a project
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $dir = Join-Path $env:RUNNER_TEMP 'my ゲーム'
+          bin/agentwarp.cmd new $dir
+          bin/agentwarp.cmd check $dir
+          bin/agentwarp.cmd run $dir --frames 5
+          bin/agentwarp.cmd pack $dir -o "$dir.sb3"
+          bin/agentwarp.cmd unpack "$dir.sb3" "$dir 2"
+          bin/agentwarp.cmd check "$dir 2"
+
   editor:
     name: Editor
     runs-on: ubuntu-latest
@@ -210,7 +250,7 @@ jobs:
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/agentwarp-v')
-    needs: [test, e2e, package]
+    needs: [test, cli-windows, e2e, package]
     runs-on: ubuntu-latest
     permissions:
       contents: write
