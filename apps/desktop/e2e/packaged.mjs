@@ -39,6 +39,9 @@ try {
   assert.ok(edit.ok, edit.text);
   const scripts = parseScripts((await mcp.tool('read_scripts', {sprite})).text);
   assert.ok(scripts.some((s) => s.code.includes('say("packaged")')));
+  // The hidden window for tests, with its page and its files, is in the package too.
+  const play = await mcp.tool('play', {start: true, watch: ['timer'], steps: [{wait: 500}, {screenshot: true}]});
+  assert.ok(play.ok && !play.text.includes('STOPPED') && play.content.some((c) => c.type === 'image'), play.text);
   assert.ok((await mcp.tool('undo_edit')).ok);
   console.log('packaged app: ok');
 } catch (error) {
