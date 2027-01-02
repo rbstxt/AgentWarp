@@ -251,6 +251,13 @@ function loadToolbox(): {inToolbox: Set<string>; shadows: Map<string, ShadowDefa
         ['data_itemnumoflist.ITEM', 'text', 'TEXT', 'thing'],
         ['data_listcontainsitem.ITEM', 'text', 'TEXT', 'thing'],
         ['procedures_return.VALUE', 'text', 'TEXT', ''],
+        // In no palette, but people can have them from other projects.
+        ['control_for_each.VALUE', 'math_whole_number', 'NUM', '10'],
+        ['looks_changestretchby.CHANGE', 'math_number', 'NUM', '10'],
+        ['looks_setstretchto.STRETCH', 'math_number', 'NUM', '100'],
+        ['motion_scroll_right.DISTANCE', 'math_number', 'NUM', '10'],
+        ['motion_scroll_up.DISTANCE', 'math_number', 'NUM', '10'],
+        ['event_whentouchingobject.TOUCHINGOBJECTMENU', 'sensing_touchingobjectmenu', 'TOUCHINGOBJECTMENU', '_mouse_'],
     ];
     for (const [key, shadowOpcode, shadowField, def] of DATA_SHADOWS) {
         if (!shadows.has(key)) shadows.set(key, {shadowOpcode, shadowField, def: def === '' ? undefined : def});

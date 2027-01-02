@@ -405,6 +405,39 @@ try {
     return `${before.blocks} blocks, all drawn`;
   });
 
+  await step('pulling a reporter out of an argument leaves a slot to type in', async () => {
+    const live = connect(env.AGENTWARP_LIVE_FILE);
+    const snapshot = await live('snapshot', {sprite});
+    const block = {next: null, parent: null, inputs: {}, fields: {}, shadow: false, topLevel: false};
+    // Without slots, as AgentWarp 0.4.0 wrote it.
+    const call = {top: 'e2eCall', comments: {}, blocks: {
+      e2eCall: {
+        ...block, opcode: 'procedures_call', topLevel: true, x: 40, y: 900, inputs: {e2eArg: [2, 'e2eReporter']},
+        mutation: {tagName: 'mutation', children: [], proccode: 'pull from %s', argumentids: '["e2eArg"]', warp: 'false'}
+      },
+      e2eReporter: {...block, opcode: 'operator_add', parent: 'e2eCall', inputs: {NUM1: [2, 'e2eAnswer'], NUM2: [1, [4, '2']]}},
+      e2eAnswer: {...block, opcode: 'sensing_answer', parent: 'e2eReporter'}
+    }};
+    await live('apply', {targetId: snapshot.target.id, ops: [{remove: null, add: call}]});
+    const slots = await page.evaluate(() => {
+      const workspace = window.ScratchBlocks.getMainWorkspace();
+      return ['e2eAnswer', 'e2eReporter'].map((id) => {
+        const reporter = workspace.getBlockById(id);
+        const {targetConnection} = reporter.outputConnection;
+        reporter.unplug();
+        const left = targetConnection.targetBlock();
+        return left && left.isShadow() && left.inputList.some((input) => input.fieldRow.some((field) => field.isCurrentlyEditable && field.isCurrentlyEditable())) ? left.type : null;
+      });
+    });
+    assert.deepEqual(slots, ['math_number', 'text']);
+    await sleep(300);
+    await page.evaluate(() => {
+      const workspace = window.ScratchBlocks.getMainWorkspace();
+      for (const id of ['e2eAnswer', 'e2eReporter', 'e2eCall']) workspace.getBlockById(id).dispose();
+    });
+    await sleep(300);
+  });
+
   await step('an agent\'s SVG becomes the costume on the stage', async () => {
     const {targets} = await state();
     const {costume} = targets.find((t) => t.name === sprite);

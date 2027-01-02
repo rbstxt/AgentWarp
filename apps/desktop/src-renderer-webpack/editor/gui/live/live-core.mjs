@@ -21,6 +21,7 @@ import {settingsMethods} from './live-settings.mjs';
 import {extensionMethods} from './live-extensions.mjs';
 import {debugMethods} from './live-debug.mjs';
 import {assetMethods} from './live-assets.mjs';
+import {slotMethods} from './live-slots.mjs';
 
 export {LiveError, hash, reachable, scriptRev};
 
@@ -102,6 +103,7 @@ export class LiveEditor {
    * @param {object} [options.monitorView] How monitors look on the screen (see index.js)
    * @param {{get: () => string, set: (name: string) => void}} [options.username]
    * @param {object} [options.versions] Saving and earlier versions (see versions.js)
+   * @param {object} [options.blockSpecs] The block catalog (packages/core/catalog/blocks.json), by opcode
    * @param {number} [options.busyTimeout] How long to wait for the human to finish a drag, in ms
    */
   constructor (options) {
@@ -114,6 +116,7 @@ export class LiveEditor {
     this.busyTimeout = options.busyTimeout === undefined ? 8000 : options.busyTimeout;
     this.pauser = options.pauser || null;
     this.versions = options.versions || null;
+    this.blockSpecs = options.blockSpecs || {};
     this.monitorView = options.monitorView || {size: () => null, settle: async () => {}, move: () => {}};
     this.username = options.username || {
       get: () => this.vm.runtime.ioDevices.userData.getUsername(),
@@ -134,6 +137,7 @@ export class LiveEditor {
       this.problems = this.problems.slice(-20);
     });
     this._watchDebugger();
+    this._watchSlots();
     this.newSession();
     this.queue = Promise.resolve();
     this.vm.runtime.on('PROJECT_LOADED', () => {
@@ -564,6 +568,7 @@ export class LiveEditor {
       }
       if (!op.add) continue;
       const added = this.sb3.deserializeBlocks(clone(op.add.blocks));
+      this._fillSlots(target, added);
       for (const id of Object.keys(added)) blocks.createBlock(added[id]);
       for (const id of Object.keys(op.add.comments || {})) {
         const c = op.add.comments[id];
@@ -1251,4 +1256,4 @@ export class LiveEditor {
   }
 }
 
-Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods, assetMethods);
+Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods, assetMethods, slotMethods);
