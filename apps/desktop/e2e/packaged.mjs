@@ -44,6 +44,8 @@ try {
   // The hidden window for tests, with its page and its files, is in the package too.
   const play = await mcp.tool('play', {start: true, watch: ['timer'], steps: [{wait: 500}, {screenshot: true}]});
   assert.ok(play.ok && !play.text.includes('STOPPED') && play.content.some((c) => c.type === 'image'), play.text);
+  const picture = /screenshot at \d+ ms: (.+\.png)/.exec(play.text);
+  assert.ok(picture && fs.statSync(picture[1]).size > 100, play.text);
   assert.ok((await mcp.tool('undo_edit')).ok);
   console.log('packaged app: ok');
 } catch (error) {
