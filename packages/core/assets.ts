@@ -32,14 +32,22 @@ export function assetFileName(kind: 'costumes' | 'sounds', name: string, dataFor
     return `${kind}/${sanitizeFileStem(name)}.${dataFormat}`;
 }
 
-const RESERVED = new Set(['.', '..']);
+// Use portable filenames on all hosts; Scratch display names stay in target.json.
+// Windows reserves device names even when followed by an extension.
+const DEVICE_NAME = /^(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:[ .]|$)/i;
 
-/** Sanitize one path segment: keep Unicode, strip only / \ NUL and leading dots. */
+/** Sanitize one path segment for Windows, macOS and Linux, keeping Unicode. */
 export function sanitizeSegment(name: string): string {
-    let s = name.replace(/[/\\\0]/g, '_');
-    s = s.replace(/^\.+/, (m) => '_'.repeat(m.length));
-    if (s === '' || RESERVED.has(s)) s = '_';
+    let s = name.replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_');
+    s = s.replace(/^\.+|[ .]+$/g, (m) => '_'.repeat(m.length));
+    if (s === '') s = '_';
+    if (DEVICE_NAME.test(s)) s = `_${s}`;
     return s;
+}
+
+/** Compare names under case-insensitive, Unicode-normalizing filesystems. */
+export function portablePathKey(name: string): string {
+    return name.normalize('NFC').toLowerCase();
 }
 
 export function sanitizeFileStem(name: string): string {
