@@ -14,6 +14,8 @@ import { createHeadlessVM, loadProjectHeadless } from '../../../tools/vmrun/lib/
 import { LiveEditor, svgProblem } from '../../../apps/desktop/src-renderer-webpack/editor/gui/live/live-core.mjs';
 import { createTools, describeError } from '../tools.ts';
 import { planEdits, readScripts } from '../project-text.ts';
+import { openProjectFile } from '../sb3-file.ts';
+import { saveSb3File } from '../../core/sb3.ts';
 
 const require = createRequire(new URL('../../../tools/vmrun/package.json', import.meta.url));
 const sb3 = require('scratch-vm/src/serialization/sb3');
@@ -309,6 +311,63 @@ test('typing in one script, or working in another sprite, does not hold up an ed
     await assert.rejects(edit(first, '  hide();'), { code: 'busy' });
     p.vm.setEditingTarget(p.target('Stage').id);
     await edit(first, '  hide();');
+});
+
+test('a project in a file is read without opening it', async () => {
+    const p = await withScript();
+    const project = `${ROOT}eval/fixtures/platformer-853110869.sb3`;
+    const other = await open('eval/fixtures/platformer-853110869.sb3');
+    const names = other.vm.runtime.targets.filter((t: any) => t.isOriginal).map((t: any) => t.getName());
+    const state = await p.use('get_state', { project });
+    for (const name of names.slice(1)) assert.ok(state.includes(`sprite ${JSON.stringify(name)}: `), name);
+    // The VM gives a variable on its own a new id when it loads a project.
+    const bare = (t: string) => t.replace(/ rev [0-9a-z]+/g, '').replace(/\ba\d{6}\b/g, 'a');
+    for (const sprite of names) assert.equal(bare(await p.use('read_scripts', { project, sprite })), bare(await other.use('read_scripts', { sprite })), sprite);
+    const found = await p.use('search_project', { project, find: 'x' });
+    assert.equal(bare(found), bare(await other.use('search_project', { find: 'x' })));
+    assert.match(await p.use('read_costume', { project, sprite: names[1] }), /rotationCenterX/);
+    // The open project is still what edits go to.
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, replace: [{ old: 'hello', new: 'bye' }] }] });
+    await assert.rejects(p.use('read_scripts', { project, sprite: 'Nobody' }), { code: 'no-target' });
+    await assert.rejects(p.use('get_state', { project: 'relative.sb3' }), { code: 'bad-file' });
+    await assert.rejects(p.use('get_state', { project: '/nowhere/x.sb3' }), { code: 'bad-file' });
+    await assert.rejects(p.use('get_state', { project: `${ROOT}README.md` }), /not a zip/);
+});
+
+test('two projects are compared script by script', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aw-compare-'));
+    try {
+        const p = await withScript();
+        const save = async (name: string) => {
+            const json = sb3.serialize(p.vm.runtime);
+            await saveSb3File(join(dir, name), JSON.stringify(json), new Map());
+            return join(dir, name);
+        };
+        const before = await save('before.sb3');
+        assert.match(await p.use('compare_projects', { project: before }), /^No differences/);
+        await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, replace: [{ old: 'hello', new: 'bye' }] }, { code: 'whenFlagClicked(() => {\n  show();\n});' }] });
+        await p.use('create_variable', { name: 'score' });
+        const live = await p.use('compare_projects', { project: before });
+        assert.match(live, /- {3}say\("hello"\);\n\+ {3}say\("bye"\);/);
+        assert.match(live, /added: script a\d+ \(2 blocks\) whenFlagClicked/);
+        assert.match(live, /added: variable score/);
+        const noIds = (t: string) => t.replace(/a\d{6}( -> a\d{6})?/g, 'a');
+        assert.equal(noIds(await p.use('compare_projects', { project: before, with: await save('after.sb3') })), noIds(live));
+    } finally {
+        await rm(dir, { recursive: true });
+    }
+});
+
+test('costumes come from another project with their centers', async () => {
+    const p = await open(TEMPLATE);
+    const project = `${ROOT}eval/fixtures/scrolltutorial-378587848.sb3`;
+    const source = await openProjectFile(project);
+    const from = source.project.targets.find((t: any) => t.costumes.some((c: any) => c.dataFormat === 'svg'));
+    const costume = from.costumes.find((c: any) => c.dataFormat === 'svg');
+    await p.use('edit_assets', { sprite: 'Sprite1', kind: 'costume', add: [{ project, from: from.name, copy: costume.name, to: 'borrowed' }] });
+    const added = p.target('Sprite1').getCostumes().find((c: any) => c.name === 'borrowed');
+    assert.deepEqual([added.rotationCenterX, added.rotationCenterY], [costume.rotationCenterX, costume.rotationCenterY]);
+    assert.equal(added.assetId, costume.assetId);
 });
 
 test('edits wait for the user\'s hands, and stay with the project they were meant for', async () => {
