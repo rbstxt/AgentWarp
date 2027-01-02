@@ -15,6 +15,8 @@ import { LiveEditor, svgProblem } from '../../../apps/desktop/src-renderer-webpa
 import { createTools, describeError } from '../tools.ts';
 import { planEdits, readScripts } from '../project-text.ts';
 import catalog from '../../core/catalog/blocks.json' with { type: 'json' };
+import { openProjectFile } from '../sb3-file.ts';
+import { loadSb3File, saveSb3File } from '../../core/sb3.ts';
 
 const require = createRequire(new URL('../../../tools/vmrun/package.json', import.meta.url));
 const sb3 = require('scratch-vm/src/serialization/sb3');
@@ -245,6 +247,142 @@ test('SVGs that run code or load files are refused', () => {
     }
 });
 
+test('parts of a script are replaced, next to what the user changes in it', async () => {
+    const p = await withScript('whenFlagClicked(() => {\n  goToXY(0, 0);\n  say("hello");\n  changeX(1);\n});');
+    await p.use('read_scripts', { sprite: 'Sprite1' });
+    humanTypes(p, 'motion_changexby', '7');
+    const out = await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, replace: [{ old: 'say("hello");', new: 'say("bye");\n  show();' }] }] });
+    assert.match(out, /The user also changed script .*\n {4}say\("hello"\);\n- {3}changeX\(1\);\n\+ {3}changeX\("7"\);/);
+    assert.match(out, /- {3}say\("hello"\);\n\+ {3}say\("bye"\);\n\+ {3}show\(\);/);
+    const [now] = await p.scripts('Sprite1');
+    assert.match(now.code, /say\("bye"\);\n {2}show\(\);\n {2}changeX\("7"\);/);
+    await p.use('undo_edit');
+    assert.match((await p.scripts('Sprite1'))[0].code, /say\("hello"\);\n {2}changeX\("7"\);/, 'undo keeps what the user did');
+});
+
+test('where the user changed the same lines, the agent gets both sides and nothing is applied', async () => {
+    const p = await withScript();
+    await p.use('read_scripts', { sprite: 'Sprite1' });
+    humanTypes(p, 'looks_say', 'by hand');
+    const edit = (e: any) => p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, ...e }] });
+    const bothSides = (e: any) => e.code === 'conflict' && /- {3}say\("hello"\);\n\+ {3}say\("by hand"\);/.test(e.message);
+    await assert.rejects(edit({ replace: [{ old: 'say("hello");', new: 'say("agent");' }] }), bothSides);
+    await assert.rejects(edit({ rev: p.script.rev, code: p.script.code.replace('hello', 'agent') }), bothSides);
+    assert.match((await p.scripts('Sprite1'))[0].code, /by hand/);
+    await edit({ replace: [{ old: 'say("by hand");', new: 'say("by hand, and agent");' }] });
+    assert.match((await p.scripts('Sprite1'))[0].code, /by hand, and agent/);
+});
+
+test('a replacement has to fit in one place', async () => {
+    const p = await withScript('whenFlagClicked(() => {\n  show();\n  hide();\n  show();\n});');
+    const edit = (e: any) => p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, ...e }] });
+    await assert.rejects(edit({ replace: [{ old: 'show();', new: 'hide();' }] }), /2 times/);
+    await assert.rejects(edit({ replace: [{ old: 'nowhere();', new: 'hide();' }] }), /not in script/);
+    await assert.rejects(edit({ replace: [{ old: 'hide();', new: 'hide();' }], code: 'x' }), /either replace or code/);
+    await assert.rejects(edit({}), /either replace or code/);
+    await edit({ replace: [{ old: 'show();\n  hide();', new: 'hide();' }, { old: 'hide();\n  show();', new: 'say("$&");' }] });
+    assert.match((await p.scripts('Sprite1'))[0].code, /\{\n {2}say\("\$&"\);\n\}/);
+});
+
+test('a change the user makes while an edit is on its way is kept', async () => {
+    const p = await withScript('whenFlagClicked(() => {\n  say("hello");\n  changeX(1);\n});');
+    let once = true;
+    const tools = createTools(((method: string, params: any) => {
+        if (method === 'apply' && once) {
+            once = false;
+            humanTypes(p, 'motion_changexby', '7');
+        }
+        return p.call(method, params);
+    }) as any);
+    await tools.find((t) => t.name === 'edit_scripts')!.run({ sprite: 'Sprite1', edits: [{ script: p.script.id, replace: [{ old: 'hello', new: 'bye' }] }] });
+    assert.match((await p.scripts('Sprite1'))[0].code, /say\("bye"\);\n {2}changeX\("7"\);/);
+});
+
+test('typing in one script, or working in another sprite, does not hold up an edit', async () => {
+    const p = await withScript();
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  show();\n});' }] });
+    const [first, second] = await p.scripts('Sprite1');
+    const live: any = p.live;
+    const workspace = { isDragging: () => false };
+    live.getWorkspace = () => workspace;
+    live.getBlockly = () => ({ WidgetDiv: { isVisible: () => true, owner_: { sourceBlock_: { workspace, getRootBlock: () => ({ id: first.top }) } } } });
+    live._patchWorkspace = () => null;
+    const edit = (s: any, code: string) => p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: s.id, replace: [{ old: s.code.split('\n').at(-2), new: code }] }] });
+    await edit(second, '  hide();');
+    await assert.rejects(edit(first, '  hide();'), { code: 'busy' });
+    p.vm.setEditingTarget(p.target('Stage').id);
+    await edit(first, '  hide();');
+});
+
+test('a project in a file is read without opening it', async () => {
+    const p = await withScript();
+    const project = `${ROOT}eval/fixtures/platformer-853110869.sb3`;
+    const other = await open('eval/fixtures/platformer-853110869.sb3');
+    const names = other.vm.runtime.targets.filter((t: any) => t.isOriginal).map((t: any) => t.getName());
+    const state = await p.use('get_state', { project });
+    for (const name of names.slice(1)) assert.ok(state.includes(`sprite ${JSON.stringify(name)}: `), name);
+    // The VM gives a variable on its own a new id when it loads a project.
+    const bare = (t: string) => t.replace(/ rev [0-9a-z]+/g, '').replace(/\ba\d{6}\b/g, 'a');
+    for (const sprite of names) assert.equal(bare(await p.use('read_scripts', { project, sprite })), bare(await other.use('read_scripts', { sprite })), sprite);
+    const found = await p.use('search_project', { project, find: 'x' });
+    assert.equal(bare(found), bare(await other.use('search_project', { find: 'x' })));
+    assert.match(await p.use('read_costume', { project, sprite: names[1] }), /rotationCenterX/);
+    // The open project is still what edits go to.
+    await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, replace: [{ old: 'hello', new: 'bye' }] }] });
+    await assert.rejects(p.use('read_scripts', { project, sprite: 'Nobody' }), { code: 'no-target' });
+    await assert.rejects(p.use('get_state', { project: 'nowhere.sb3' }), { code: 'bad-file' });
+    await assert.rejects(p.use('get_state', { project: '/nowhere/x.sb3' }), { code: 'bad-file' });
+    await writeFile(join(tmpdir(), 'aw-broken.sb3'), 'not a project');
+    await assert.rejects(p.use('get_state', { project: join(tmpdir(), 'aw-broken.sb3') }), /not a zip/);
+});
+
+test('two projects are compared script by script', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'aw-compare-'));
+    try {
+        const p = await withScript();
+        const save = async (name: string) => {
+            const json = sb3.serialize(p.vm.runtime);
+            await saveSb3File(join(dir, name), JSON.stringify(json), new Map());
+            return join(dir, name);
+        };
+        const before = await save('before.sb3');
+        assert.match(await p.use('compare_projects', { project: before }), /^No differences/);
+        await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ script: p.script.id, replace: [{ old: 'hello', new: 'bye' }] }, { code: 'whenFlagClicked(() => {\n  show();\n});' }] });
+        await p.use('create_variable', { name: 'score' });
+        const live = await p.use('compare_projects', { project: before });
+        assert.match(live, /- {3}say\("hello"\);\n\+ {3}say\("bye"\);/);
+        assert.match(live, /added: script a\d+ \(2 blocks\) whenFlagClicked/);
+        assert.match(live, /added: variable score/);
+        const noIds = (t: string) => t.replace(/a\d{6}( -> a\d{6})?/g, 'a');
+        assert.equal(noIds(await p.use('compare_projects', { project: before, with: await save('after.sb3') })), noIds(live));
+    } finally {
+        await rm(dir, { recursive: true });
+    }
+});
+
+test('costumes come from another project with their centers', async () => {
+    const p = await open(TEMPLATE);
+    const project = `${ROOT}eval/fixtures/scrolltutorial-378587848.sb3`;
+    const source = await openProjectFile(project);
+    const from = source.project.targets.find((t: any) => t.costumes.some((c: any) => c.dataFormat === 'svg'));
+    const costume = from.costumes.find((c: any) => c.dataFormat === 'svg');
+    await p.use('edit_assets', { sprite: 'Sprite1', kind: 'costume', add: [{ project, from: from.name, copy: costume.name, to: 'borrowed' }] });
+    const added = p.target('Sprite1').getCostumes().find((c: any) => c.name === 'borrowed');
+    assert.deepEqual([added.rotationCenterX, added.rotationCenterY], [costume.rotationCenterX, costume.rotationCenterY]);
+    assert.equal(added.assetId, costume.assetId);
+});
+
+test('the state of a project with very many costumes stays short', async () => {
+    const p = await open(TEMPLATE);
+    const costumes = p.target('Sprite1').getCostumes();
+    for (let i = 0; i < 3000; i++) costumes.push({ ...costumes[0], name: `frame ${i}` });
+    const out = await p.use('get_state');
+    assert.ok(out.length < 6000, `${out.length}`);
+    const sprite = JSON.parse(out).targets.find((t: any) => t.name === 'Sprite1');
+    assert.equal(sprite.costumes.length, 61);
+    assert.match(sprite.costumes[60], /\d+ more/);
+});
+
 test('edits wait for the user\'s hands, and stay with the project they were meant for', async () => {
     const p = await withScript();
     const live: any = p.live;
@@ -278,7 +416,7 @@ test('play: keys, clicks, conditions and values over time', async () => {
     ] }).catch((e: any) => { throw new Error(describeError(e)); });
     const stop = running(p);
     try {
-        const out = await p.use('play', { start: true, watch: ['score', 'Sprite1.x', 'Sprite1.y'], every: 20, steps: [
+        const out = await p.use('play', { where: 'editor', start: true, watch: ['score', 'Sprite1.x', 'Sprite1.y'], every: 20, steps: [
             { key: 'space' }, { until: 'score >= 1' }, { key: 'right', hold: 100 }, { wait: 60 }, { click: { x: -100, y: 50 } },
         ] });
         assert.doesNotMatch(out, /STOPPED/);
@@ -290,7 +428,7 @@ test('play: keys, clicks, conditions and values over time', async () => {
         assert.ok(Math.abs(t.at(-1)['Sprite1.x'] + 100) < 1 && Math.abs(t.at(-1)['Sprite1.y'] - 50) < 1, JSON.stringify(t.at(-1)));
         assert.equal(p.vm.runtime.ioDevices.mouse.getIsDown(), false);
 
-        const failed = await p.use('play', { steps: [{ keyDown: 'right' }, { until: 'score > 99', timeout: 100 }, { key: 'space' }] });
+        const failed = await p.use('play', { where: 'editor', steps: [{ keyDown: 'right' }, { until: 'score > 99', timeout: 100 }, { key: 'space' }] });
         assert.match(failed, /STOPPED: "score > 99"/);
         assert.deepEqual(p.vm.runtime.ioDevices.keyboard._keysPressed, [], 'nothing stays pressed');
         const state = JSON.parse(await p.use('inspect'));
@@ -308,7 +446,7 @@ test('play checks every step before it touches anything', async () => {
         [{ steps: [{ key: 'hyper' }] }, /no key called/],
         [{ steps: [{ until: 'nothing > 1' }] }, /Nothing is called "nothing"/],
         [{ steps: [], watch: ['Sprite1.speed'] }, /Nothing is called/],
-    ] as const) await assert.rejects(p.use('play', args), message);
+    ] as const) await assert.rejects(p.use('play', { where: 'editor', ...args }), message);
     assert.equal(p.vm.runtime.ioDevices.keyboard.getLastKeyPressed(), '');
 });
 
@@ -317,7 +455,7 @@ test('play answers a question, and stops when there is none', async () => {
     await p.use('edit_scripts', { sprite: 'Sprite1', edits: [{ code: 'whenFlagClicked(() => {\n  askAndWait("name?");\n  say(answer());\n});' }] }).catch((e: any) => { throw new Error(describeError(e)); });
     const stop = running(p);
     try {
-        const out = await p.use('play', { start: true, steps: [{ wait: 50 }, { answer: 'cat' }, { wait: 50 }, { answer: 'again' }] });
+        const out = await p.use('play', { where: 'editor', start: true, steps: [{ wait: 50 }, { answer: 'cat' }, { wait: 50 }, { answer: 'again' }] });
         assert.match(out, /STOPPED: The project is not asking/);
         assert.equal(p.vm.runtime.getOpcodeFunction('sensing_answer')(), 'cat');
     } finally {
@@ -339,9 +477,12 @@ test('sounds, sprites and files: add, refuse, undo', async () => {
         await p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', add: [{ file: join(dir, 'jump.wav') }] });
         assert.deepEqual(sounds(), [...had, 'jump']);
         await assert.rejects(p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', add: [{ file: join(dir, 'jump.wav') }] }), { code: 'exists' });
-        await assert.rejects(p.use('edit_assets', { kind: 'sound', add: [{ file: join(dir, 'notes.txt') }] }), { code: 'bad-file' });
-        await assert.rejects(p.use('write_costume', { file: join(dir, 'notes.txt') }), { code: 'bad-file' });
-        await assert.rejects(p.use('write_costume', { file: 'star.svg' }), { code: 'bad-file' });
+        await assert.rejects(p.use('edit_assets', { kind: 'sound', sprite: 'Sprite1', add: [{ file: join(dir, 'notes.txt') }] }), { code: 'bad-file' });
+        await assert.rejects(p.use('write_costume', { sprite: 'Sprite1', file: join(dir, 'notes.txt') }), { code: 'bad-file' });
+        await assert.rejects(p.use('write_costume', { sprite: 'Sprite1', file: 'star.svg' }), { code: 'bad-file' });
+        // Not the one the user happens to have selected.
+        await assert.rejects(p.use('write_costume', { file: join(dir, 'star.svg') }), { code: 'no-target' });
+        await assert.rejects(p.use('edit_assets', { kind: 'sound', delete: ['*'] }), { code: 'no-target' });
         await p.use('undo_edit');
         assert.deepEqual(sounds(), had);
 
@@ -495,9 +636,13 @@ test('versions: one from before an edit, never for reading, and never in the way
     const did: string[] = [];
     const versions = {
         status: () => ({ file: 'a.sb3', unsaved: true }),
-        list: async () => ({ others: 0, versions: [{ id: 3, created: 0, kind: 'named', name: 'works', saved: true, current: true }, { id: 2, created: 0, kind: 'edit', name: '' }] }),
-        keep: async (name: string, by: string) => { did.push(`keep ${name} ${by}`); return 4; },
-        restore: async (id: number, by: string) => { did.push(`restore ${id} ${by}`); return { kept: 5 }; },
+        list: async () => ({ others: 0, versions: [{ id: 'c3c3c3c3c3c3c3c3', created: 0, kind: 'named', name: 'works', saved: true, current: true }, { id: 'b2b2b2b2b2b2b2b2', created: 0, kind: 'edit', name: '' }], alternative: null, alternatives: [{ line: 'alt-1', name: 'with gravity', open: true }] }),
+        keep: async (name: string, by: string) => { did.push(`keep ${name} ${by}`); return 'd4d4d4d4d4d4d4d4'; },
+        restore: async (id: string, by: string) => { did.push(`restore ${id} ${by}`); return { kept: 'e5e5e5e5e5e5e5e5' }; },
+        begin: async (name: string) => { did.push(`begin ${name}`); return { window: 8 }; },
+        adopt: async (name: string, by: string) => { did.push(`adopt ${name} ${by}`); return name === 'plain' ? { adopted: true, name, kept: 'f6f6f6f6f6f6' } : { adopted: false, name, before: `${ROOT}packages/cli/template.sb3`, after: `${ROOT}formats/ts/examples/l1.sb3` }; },
+        finish: async (name: string) => { did.push(`finish ${name}`); return { name }; },
+        putAway: async (name: string) => { did.push(`away ${name}`); return { name }; },
         save: async () => { did.push('save'); return { file: 'a.sb3', unsaved: false, bytes: 2e6 }; },
         beforeEdit: async () => { did.push('before'); },
         afterEdit: () => { did.push('after'); },
@@ -509,13 +654,22 @@ test('versions: one from before an edit, never for reading, and never in the way
     await p.use('create_variable', { name: 'score' });
     await assert.rejects(p.use('create_variable', { name: 'score' }), { code: 'exists' });
     assert.deepEqual(did.splice(0), ['before', 'after', 'before', 'after']);
-    assert.match(await p.use('versions', { action: 'list' }), /^File: a\.sb3, with unsaved changes\nversion 3: .*"works", saved to the file \(same as now\)\nversion 2: .*before agent edits$/);
+    assert.match(await p.use('versions', { action: 'list' }), /^File: a\.sb3, with unsaved changes\nversion c3c3c3c3c3: .*"works", saved to the file \(same as now\)\nversion b2b2b2b2b2: .*before agent edits\nalternative "with gravity", open$/);
     assert.match(await p.use('versions', { action: 'save' }), /Saved to a\.sb3 \(2\.0 MB\)\.$/);
     await assert.rejects(p.use('versions', { action: 'keep' }), { code: 'bad-name' });
     await assert.rejects(p.use('versions', { action: 'restore' }), { code: 'no-version' });
     await p.use('versions', { action: 'keep', name: ' half ' });
-    assert.match(await p.use('versions', { action: 'restore', id: 2 }), /back at version 2[^]*version 5/);
-    assert.deepEqual(did, ['save', 'keep half agent', 'restore 2 agent']);
+    assert.match(await p.use('versions', { action: 'restore', id: 'b2b2b2b2b2' }), /back at version b2b2b2b2b2[^]*version e5e5e5e5e5/);
+    assert.deepEqual(did.splice(0), ['save', 'keep half agent', 'restore b2b2b2b2b2 agent']);
+
+    assert.match(await p.use('alternatives', { action: 'begin', name: ' with gravity ' }), /is open-8/);
+    assert.match(await p.use('alternatives', { action: 'adopt', name: 'plain' }), /now as in "plain"/);
+    const both = await p.use('alternatives', { action: 'adopt', name: 'with gravity' });
+    assert.match(both, /Nothing was changed yet[^]*template\.sb3[^]*added: script/);
+    await p.use('alternatives', { action: 'finish', name: 'with gravity' });
+    await p.use('alternatives', { action: 'away', name: 'with gravity' });
+    await assert.rejects(p.use('alternatives', { action: 'begin', name: ' ' }), { code: 'bad-name' });
+    assert.deepEqual(did, ['begin with gravity', 'adopt plain agent', 'adopt with gravity agent', 'finish with gravity', 'away with gravity']);
 });
 
 // A custom block as people make them: a lone % in a label, two arguments called the same, an
@@ -710,8 +864,44 @@ test('settings: change, save in the project, undo', async () => {
     assert.doesNotMatch(saved.text, /tester/);
     await p.use('undo_edit');
     assert.deepEqual(JSON.parse(await p.use('settings')).settings, before);
-    assert.equal(runtime.findProjectOptionsComment(), null);
+    // What stays is the id of the project.
+    assert.match(runtime.findProjectOptionsComment().text, /\n\{"agentwarp":"[a-z0-9]{20}"\} \/\/ _twconfig_$/);
+    assert.equal(JSON.parse(await p.use('settings')).savedInProject, false);
     for (const changes of [{ framerate: 1000 }, { turbo: 'yes' }, { username: 'a b' }, { speed: 1 }]) await assert.rejects(p.use('settings', { changes }), { code: 'bad-setting' });
+});
+
+test('a project keeps its id: through edits, stored settings, saving and loading', async () => {
+    const p = await open(TEMPLATE);
+    const id = async () => ((await p.call('identity')) as any).id;
+    assert.equal(await id(), null, 'reading leaves no trace');
+    await p.use('read_scripts', { sprite: 'Sprite1' });
+    assert.equal(p.vm.runtime.findProjectOptionsComment(), null);
+    await p.use('create_variable', { name: 'n' });
+    const mine = await id();
+    assert.match(mine, /^[a-z0-9]{20}$/);
+    await p.use('create_variable', { name: 'm' });
+    p.vm.setFramerate(60);
+    p.vm.runtime.storeProjectOptions(); // the user's "store settings in project"
+    assert.match(p.vm.runtime.findProjectOptionsComment().text, /"framerate":60/);
+    assert.equal(await id(), mine);
+
+    const dir = await mkdtemp(join(tmpdir(), 'aw-id-'));
+    try {
+        await saveSb3File(join(dir, 'copy.sb3'), JSON.stringify(sb3.serialize(p.vm.runtime)), new Map());
+        const json = JSON.parse((await loadSb3File(join(dir, 'copy.sb3'))).projectText);
+        const q = await open(TEMPLATE);
+        q.target('Stage').comments = {};
+        for (const [key, c] of Object.entries<any>(json.targets[0].comments)) q.target('Stage').createComment(key, null, c.text, c.x, c.y, c.width, c.height, c.minimized);
+        q.vm.runtime.parseProjectOptions();
+        q.vm.runtime.emit('PROJECT_LOADED');
+        assert.equal(((await q.call('identity')) as any).id, mine);
+        assert.equal(q.vm.runtime.frameLoop.framerate, 60, 'TurboWarp still reads its settings');
+        const other: any = await q.call('newIdentity');
+        assert.notEqual(other.id, mine);
+        assert.match(q.vm.runtime.findProjectOptionsComment().text, /"framerate":60/);
+    } finally {
+        await rm(dir, { recursive: true });
+    }
 });
 
 /** What the debugger addon does when it starts. */

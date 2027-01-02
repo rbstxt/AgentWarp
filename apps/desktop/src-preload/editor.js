@@ -40,6 +40,7 @@ ipcRenderer.on('agentwarp-live-call', (event, call) => {
 contextBridge.exposeInMainWorld('AgentWarpDesktop', {
   t3Layout: (layout) => ipcRenderer.send('agentwarp-t3-layout', layout),
   t3Menu: () => ipcRenderer.send('agentwarp-t3-menu'),
+  history: (method, params) => ipcRenderer.invoke('agentwarp-history', method, params),
   onCall: (handler) => {
     liveHandler = handler;
     waitingCalls.splice(0).forEach(answerCall);

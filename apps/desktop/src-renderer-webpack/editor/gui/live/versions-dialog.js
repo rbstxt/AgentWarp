@@ -15,10 +15,18 @@ const STRINGS = {
     restore: 'この版に戻す',
     hint: '戻す前の状態も自動で残るので、いつでも行き来できます。ファイルは保存するまで変わりません。',
     empty: 'まだ版がありません。保存したときと、エージェントが編集を始める前に自動で残ります。',
-    all: 'ほかの作品の版・削除・書き出し',
+    all: 'TurboWarp の復元ポイント',
+    alternatives: '別案',
+    alternativeName: '別案の名前（例: 重力あり）',
+    begin: '別案を試す',
+    look: '見る',
+    away: '片付ける',
+    adopted: '採用済み',
+    here: 'この画面',
+    original: '元の作品に取り込むには、エージェントに「この別案を採用して」と頼みます。',
     current: '今の状態',
     inFile: '保存済み',
-    kinds: {auto: '自動', edit: 'AIの編集の前', saved: '保存', restore: '版を戻す前', named: '名前なし'},
+    kinds: {auto: '自動', edit: 'AIの編集の前', saved: '保存', restore: '版を戻す前', named: '名前なし', returned: '戻ってきた版', adopted: '別案を採用'},
     agent: 'AIが作成'
   },
   en: {
@@ -34,10 +42,18 @@ const STRINGS = {
     restore: 'Go back to this',
     hint: 'What you have now is kept too, so you can always return. The file does not change until you save.',
     empty: 'No versions yet. One is kept whenever you save, and before an agent starts editing.',
-    all: 'Other projects, deleting, exporting',
+    all: 'TurboWarp\'s restore points',
+    alternatives: 'Alternatives',
+    alternativeName: 'Name (for example: with gravity)',
+    begin: 'Try an alternative',
+    look: 'Show',
+    away: 'Put away',
+    adopted: 'Taken over',
+    here: 'This window',
+    original: 'To take one over, ask the agent: “use this alternative”.',
     current: 'Now',
     inFile: 'Saved',
-    kinds: {auto: 'Automatic', edit: 'Before AI edits', saved: 'Saved', restore: 'Before going back', named: 'No name'},
+    kinds: {auto: 'Automatic', edit: 'Before AI edits', saved: 'Saved', restore: 'Before going back', named: 'No name', returned: 'Came back', adopted: 'Alternative taken over'},
     agent: 'by AI'
   }
 };
@@ -118,6 +134,27 @@ export default ({versions, getLocale, getTitle, openRestorePoints}) => {
     });
 
     const list = element('ul', styles.list);
+    const others = element('section');
+    const otherList = element('ul', styles.alternatives);
+    const beginForm = element('form', styles.row);
+    const beginName = element('input', styles.grow);
+    beginName.placeholder = strings.alternativeName;
+    beginName.setAttribute('aria-label', strings.alternativeName);
+    beginName.maxLength = 100;
+    beginName.required = true;
+    const begin = element('button', '', strings.begin);
+    begin.type = 'submit';
+    begin.dataset.agentwarpBegin = '';
+    beginForm.append(beginName, begin);
+    beginForm.addEventListener('submit', (event) => {
+      event.preventDefault();
+      during(begin, strings.begin, async () => {
+        await versions.begin(beginName.value.trim(), true);
+        dialog.close();
+      });
+    });
+    others.append(element('h3', '', strings.alternatives), otherList, beginForm, element('small', '', strings.original));
+
     const foot = element('div', styles.foot);
     foot.append(element('span', styles.grow, strings.hint), button(strings.all, () => {
       dialog.close();
@@ -128,7 +165,28 @@ export default ({versions, getLocale, getTitle, openRestorePoints}) => {
       heading.textContent = `${strings.title} — ${getTitle()}`;
       const {file: fileName, unsaved} = versions.status();
       fileText.textContent = `${fileName || strings.noFile}${fileName || unsaved ? ` — ${unsaved ? strings.unsaved : strings.saved}` : ''}`;
-      const {versions: all} = await versions.list();
+      const {versions: all, alternative, alternatives} = await versions.list();
+      if (alternative) heading.textContent += ` (${strings.alternatives}: ${alternative})`;
+      otherList.replaceChildren(...alternatives.map((a) => {
+        const item = element('li');
+        item.dataset.line = a.line;
+        item.append(element('strong', styles.grow, a.name));
+        if (a.adopted) item.append(element('small', '', strings.adopted));
+        if (a.here) {
+          item.append(element('span', styles.current, strings.here));
+          return item;
+        }
+        item.append(button(strings.look, () => {
+          dialog.close();
+          versions.show(a.line).catch((error) => window.alert(error.message));
+        }));
+        const away = button(strings.away, () => during(away, strings.away, async () => {
+          await versions.putAway(a.line);
+          await refresh();
+        }));
+        item.append(away);
+        return item;
+      }));
       list.replaceChildren(...all.map((v) => {
         const item = element('li');
         item.dataset.version = v.id;
@@ -157,7 +215,7 @@ export default ({versions, getLocale, getTitle, openRestorePoints}) => {
       if (!all.length) list.append(element('li', styles.empty, strings.empty));
     };
 
-    dialog.append(head, file, form, problem, list, foot);
+    dialog.append(head, file, form, problem, list, others, foot);
     // Typing in here is not for the editor or the project.
     for (const type of ['keydown', 'keyup', 'keypress']) dialog.addEventListener(type, (event) => event.stopPropagation());
     dialog.addEventListener('click', (event) => {

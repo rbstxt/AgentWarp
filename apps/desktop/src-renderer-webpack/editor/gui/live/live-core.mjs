@@ -7,7 +7,7 @@
 // Three rules protect the human's work:
 //  - Every script and costume has a revision (a hash of its contents). An edit names the revision
 //    the agent read; if the human changed it since, the edit is refused and nothing is touched.
-//  - Edits wait while the human is dragging blocks or typing in a field.
+//  - Edits wait while the human is dragging blocks or typing in a field of a script they change.
 //  - Agent edits are kept in a journal of their own. undo() puts back exactly what the agent
 //    changed, and only where nobody has edited it since.
 //
@@ -20,6 +20,8 @@ import {workspaceMethods} from './live-workspace.mjs';
 import {settingsMethods} from './live-settings.mjs';
 import {extensionMethods} from './live-extensions.mjs';
 import {debugMethods} from './live-debug.mjs';
+import {copyMethods} from './live-copy.mjs';
+import {identityMethods} from './live-identity.mjs';
 import {assetMethods} from './live-assets.mjs';
 import {slotMethods} from './live-slots.mjs';
 
@@ -97,6 +99,7 @@ export class LiveEditor {
    * @param {() => object|null} [options.getBlockly] ScratchBlocks, or null while there is none
    * @param {() => object|null} [options.getWorkspace] The main workspace, or null
    * @param {() => string} [options.getTitle] Project title
+   * @param {() => boolean} [options.isReady] Whether a project is there, and not being loaded
    * @param {(count: number) => void} [options.onJournal] Called when the number of undoable edits changes
    * @param {{isPaused: () => boolean, setPaused: (paused: boolean) => void, singleStep: () => void, enableDebugger: () => void}} [options.pauser]
    *   The debugger's pause and step buttons
@@ -105,6 +108,7 @@ export class LiveEditor {
    * @param {object} [options.versions] Saving and earlier versions (see versions.js)
    * @param {object} [options.blockSpecs] The block catalog (packages/core/catalog/blocks.json), by opcode
    * @param {number} [options.busyTimeout] How long to wait for the human to finish a drag, in ms
+   * @param {number} [options.maxPlay] Longest play(), in ms of the project
    */
   constructor (options) {
     this.vm = options.vm;
@@ -112,8 +116,10 @@ export class LiveEditor {
     this.getBlockly = options.getBlockly || (() => null);
     this.getWorkspace = options.getWorkspace || (() => null);
     this.getTitle = options.getTitle || (() => '');
+    this.isReady = options.isReady || (() => true);
     this.onJournal = options.onJournal || (() => {});
     this.busyTimeout = options.busyTimeout === undefined ? 8000 : options.busyTimeout;
+    this.maxPlay = options.maxPlay || MAX_PLAY;
     this.pauser = options.pauser || null;
     this.versions = options.versions || null;
     this.blockSpecs = options.blockSpecs || {};
@@ -138,6 +144,9 @@ export class LiveEditor {
     });
     this._watchDebugger();
     this._watchSlots();
+    this._watchChanges();
+    this._watchButtons();
+    this._watchIdentity();
     this.newSession();
     this.queue = Promise.resolve();
     this.vm.runtime.on('PROJECT_LOADED', () => {
@@ -169,6 +178,8 @@ export class LiveEditor {
   call (method, params = {}) {
     const METHODS = {
       state: () => this.state(),
+      identity: () => this.identity(),
+      newIdentity: () => this.newIdentity(),
       snapshot: () => this.snapshot(params),
       costume: () => this.costume(params),
       apply: () => this.apply(params),
@@ -183,6 +194,7 @@ export class LiveEditor {
       play: () => this.play(params),
       control: () => this.control(params),
       stageImage: () => this.stageImage(),
+      copy: () => this.copy(params),
       arrange: () => this.arrange(params),
       monitors: () => this.monitors(),
       setMonitors: () => this.setMonitors(params),
@@ -200,13 +212,23 @@ export class LiveEditor {
       saveFile: () => this._versions(async (v) => {
         await this._untilIdle();
         return v.save();
-      })
+      }),
+      checkpoint: () => this._versions((v) => v.checkpoint()),
+      versionFile: () => this._versions((v) => v.file(params.id)),
+      beginAlternative: () => this._versions((v) => v.begin(String(params.name || '').slice(0, 100))),
+      adoptAlternative: () => this._versions(async (v) => {
+        await this._untilIdle();
+        return v.adopt(params.name, 'agent');
+      }),
+      finishAlternative: () => this._versions((v) => v.finish(params.name)),
+      putAwayAlternative: () => this._versions((v) => v.putAway(params.name))
     };
     const run = async () => {
       if (!has(METHODS, method)) throw new LiveError('unknown-method', `unknown method ${method}`);
       if (params.session && params.session !== this.session) {
         throw new LiveError('project-changed', 'Another project, or another version of this one, was opened in the editor since you last looked. Read the state again before editing.');
       }
+      if (EDITS.has(method)) this._identify();
       if (!this.versions || !EDITS.has(method)) return METHODS[method]();
       await this.versions.beforeEdit();
       try {
@@ -295,6 +317,7 @@ export class LiveEditor {
     return {
       session: this.session,
       title: this.getTitle(),
+      id: this.projectId,
       ...(this.versions ? this.versions.status() : {}),
       running: this._running(),
       paused: this._paused(),
@@ -410,25 +433,40 @@ export class LiveEditor {
 
   // ---- Waiting for the human ----
 
-  _isBusy () {
+  /**
+   * Whether the user has their hands on something an edit would touch.
+   * @param {{target: object, tops: Set<string>}} [scope] What the edit touches, if it is only these scripts
+   */
+  _isBusy (scope) {
     const Blockly = this.getBlockly();
     const workspace = this.getWorkspace();
     if (!Blockly || !workspace) return false;
+    // Scripts of another sprite are not on the screen.
+    if (scope && scope.target !== this.vm.editingTarget) return false;
     if (workspace.isDragging && workspace.isDragging()) return true;
     const flyout = workspace.getFlyout && workspace.getFlyout();
     if (flyout && flyout.getWorkspace && flyout.getWorkspace().isDragging && flyout.getWorkspace().isDragging()) return true;
-    return !!(Blockly.WidgetDiv && Blockly.WidgetDiv.isVisible && Blockly.WidgetDiv.isVisible());
+    if (!(Blockly.WidgetDiv && Blockly.WidgetDiv.isVisible && Blockly.WidgetDiv.isVisible())) return false;
+    // Typing in one script does not get in the way of changing another.
+    const field = Blockly.WidgetDiv.owner_;
+    const block = field && field.sourceBlock_;
+    if (!scope || !block || block.workspace !== workspace || !block.getRootBlock) return true;
+    return scope.tops.has(block.getRootBlock().id);
   }
 
-  async _untilIdle () {
+  async _untilIdle (scope) {
     const end = Date.now() + this.busyTimeout;
     for (;;) {
-      if (!this._isBusy()) {
+      if (!this._isBusy(scope)) {
         // The workspace reports changes to the VM asynchronously; let those arrive first.
         await wait(20);
-        if (!this._isBusy()) return;
+        if (!this._isBusy(scope)) return;
       }
-      if (Date.now() > end) throw new LiveError('busy', 'The user is dragging a block or typing in one right now. Nothing was changed; try again in a moment.');
+      if (Date.now() > end) {
+        throw new LiveError('busy', scope ?
+          'The user is dragging a block, or typing in a script that this edit changes. Nothing was changed. Do something else first, then send the edit again; do not ask them to stop.' :
+          'The user is dragging a block or typing in one right now. Nothing was changed; try again in a moment.');
+      }
       await wait(100);
     }
   }
@@ -444,7 +482,11 @@ export class LiveEditor {
    * @param {string} [params.label]
    */
   async apply (params) {
-    await this._untilIdle();
+    // A new variable changes the palette, so that waits for everything.
+    await this._untilIdle(params.variables && params.variables.length ? undefined : {
+      target: this._target(params),
+      tops: new Set(params.ops.filter((op) => op.remove).map((op) => op.remove.top))
+    });
     const target = this._target(params);
     const before = this._serialized(target);
     const ops = params.ops.map((op) => ({
@@ -534,6 +576,11 @@ export class LiveEditor {
       };
       // Only a workspace on the screen has a palette to add the "return" block to.
       workspace.enableProcedureReturns = () => {};
+      // Its own way to do this also closes the menu or text box the user has open.
+      workspace.clear = function () {
+        while (this.topBlocks_.length) this.topBlocks_[0].dispose();
+        this.variableMap_.clear();
+      };
       Blockly.Events.disable();
       try {
         Blockly.Xml.domToBlock(this._scriptDom(blocks, op.add.top, {}), workspace);
@@ -968,12 +1015,27 @@ export class LiveEditor {
     return !!(this.pauser && this.pauser.isPaused());
   }
 
+  /** The green flag and the stop button, to tell the user's clicks from the project's own "stop all". */
+  _watchButtons () {
+    this.onPress = null;
+    const {vm} = this;
+    this.press = {};
+    for (const [method, what] of [['greenFlag', 'clicked the green flag'], ['stopAll', 'clicked stop']]) {
+      const original = vm[method].bind(vm);
+      this.press[method] = original;
+      vm[method] = (...args) => {
+        if (this.onPress) this.onPress(what);
+        return original(...args);
+      };
+    }
+  }
+
   control ({action}) {
     if (action === 'start') {
       if (this._paused()) this.pauser.setPaused(false);
-      this.vm.greenFlag();
+      this.press.greenFlag();
     } else if (action === 'stop') {
-      this.vm.stopAll();
+      this.press.stopAll();
     } else if (action === 'pause' || action === 'resume') {
       if (!this.pauser) throw new LiveError('no-pause', 'Pausing is not available.');
       this.pauser.setPaused(action === 'pause');
@@ -1095,7 +1157,37 @@ export class LiveEditor {
    * Use the project like a person: a list of key presses, clicks and waits, with values recorded on the way.
    * Everything pressed is released at the end, also when a step fails.
    */
-  async play ({start, steps = [], watch = [], every}) {
+  /** Give variables and lists a value before a test. {"31": 0.7} changes single items of a list. */
+  _setValues (values) {
+    const plan = Object.entries(values).map(([name, value]) => {
+      const isList = Array.isArray(value) || (!!value && typeof value === 'object');
+      const found = this._findVariable(name, isList);
+      if (!found) throw new LiveError('no-value', `There is no ${isList ? 'list' : 'variable'} called ${JSON.stringify(name)}.`);
+      return [found.variable, value];
+    });
+    for (const [variable, value] of plan) {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) {
+        variable.value = Array.isArray(value) ? [...value] : value;
+        continue;
+      }
+      const items = [...variable.value];
+      for (const [index, item] of Object.entries(value)) {
+        const i = Number(index);
+        if (!Number.isInteger(i) || i < 1 || i > 200000) throw new LiveError('bad-value', `${index} is not the number of a list item.`);
+        while (items.length < i) items.push('');
+        items[i - 1] = item;
+      }
+      variable.value = items;
+    }
+  }
+
+  /**
+   * @param {object} params
+   * @param {boolean} [params.start] Click the green flag first
+   * @param {string} [params.script] Start the script with this first block instead
+   * @param {object} [params.set] Values for variables and lists before that
+   */
+  async play ({start, script, set, steps = [], watch = [], every}) {
     const {vm, session} = this;
     const {runtime} = vm;
     if (!Array.isArray(steps) || steps.length > 100) throw new LiveError('bad-step', 'steps must be a list of at most 100 steps.');
@@ -1121,13 +1213,18 @@ export class LiveEditor {
     if (plan.filter((p) => p.kind === 'screenshot').length > MAX_SCREENSHOTS) throw new LiveError('bad-step', `At most ${MAX_SCREENSHOTS} screenshots at a time.`);
     if (this._paused() && !start) throw new LiveError('paused', 'The project is paused. Resume it first (control).');
 
+    if (set) this._setValues(set);
+
     let frames = 0;
     const onFrame = () => { frames++; };
     runtime.on('AFTER_EXECUTE', onFrame);
+    // On the user's own stage, whatever they press comes first.
+    let taken = null;
+    this.onPress = (button) => { taken = taken || button; };
     const keysDown = new Set();
     let mouse = null;
     let begin = Date.now();
-    const end = begin + MAX_PLAY;
+    const end = begin + this.maxPlay;
     const timeline = [];
     const screenshots = [];
     let stopped = null;
@@ -1141,7 +1238,8 @@ export class LiveEditor {
     };
     const guard = () => {
       if (this.session !== session) throw new LiveError('project-changed', 'Another project was opened while this was running.');
-      if (Date.now() > end) throw new LiveError('too-long', `This took longer than ${MAX_PLAY / 1000} seconds. Split it into several calls.`);
+      if (taken) throw new LiveError('taken', `The user ${taken} meanwhile, so this was ended. These values are not a test result.`);
+      if (Date.now() > end) throw new LiveError('too-long', `This took longer than ${this.maxPlay / 1000} seconds. Split it into several calls.`);
     };
     /** Wait until `done`, or `ms` at most, taking samples. */
     const pass = async (ms, done = () => false) => {
@@ -1174,12 +1272,18 @@ export class LiveEditor {
     };
 
     try {
-      if (start) {
-        this.control({action: 'start'});
+      if (start || script) {
+        if (script) {
+          const target = runtime.targets.find((t) => t.isOriginal && t.blocks.getBlock(script));
+          if (!target) throw new LiveError('no-script', 'The script to start is not there.');
+          runtime.toggleScript(script, {target, stackClick: false});
+        } else {
+          this.control({action: 'start'});
+        }
         await pass(8000, () => this._running());
         begin = Date.now();
         frames = 0;
-        record('green flag');
+        record(script ? 'started the script' : 'green flag');
       } else {
         record();
       }
@@ -1228,6 +1332,7 @@ export class LiveEditor {
       stopped = error.message;
     } finally {
       runtime.off('AFTER_EXECUTE', onFrame);
+      this.onPress = null;
       if (this.session === session) {
         for (const key of [...keysDown]) post(key, false);
         if (mouse && mouse.down) this._postMouse(...mouse.at, false);
@@ -1256,4 +1361,4 @@ export class LiveEditor {
   }
 }
 
-Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods, assetMethods, slotMethods);
+Object.assign(LiveEditor.prototype, workspaceMethods, settingsMethods, extensionMethods, debugMethods, assetMethods, slotMethods, copyMethods, identityMethods);
