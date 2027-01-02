@@ -12,6 +12,7 @@ const childProcess = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const {app, clipboard, dialog, Menu, session, WebContentsView} = require('electron');
+const {APP_NAME} = require('./brand');
 const {getLocale} = require('./l10n');
 const {writeFileAtomic} = require('./atomic-write-stream');
 const openExternal = require('./open-external');
@@ -290,7 +291,7 @@ class T3View {
     const s = strings();
     const {response} = await dialog.showMessageBox(this.window, {
       type: 'question',
-      title: app.getName(),
+      title: APP_NAME,
       message: s.confirmPair,
       detail: s.confirmPairDetail,
       buttons: [s.connect, s.cancel],
@@ -306,7 +307,7 @@ class T3View {
       // The message only: output of the CLI could contain the code.
       console.error('Could not create a T3 pairing code:', error.message);
       if (!this.view) return;
-      await dialog.showMessageBox(this.window, {type: 'info', title: app.getName(), message: s.noCli, noLink: true});
+      await dialog.showMessageBox(this.window, {type: 'info', title: APP_NAME, message: s.noCli, noLink: true});
       if (this.view) this.openPairingPage();
     }
   }
@@ -346,12 +347,12 @@ class T3View {
     const s = strings();
     const link = parsePairingLink(clipboard.readText());
     if (!link) {
-      dialog.showMessageBox(this.window, {type: 'info', title: app.getName(), message: s.badLink, noLink: true});
+      dialog.showMessageBox(this.window, {type: 'info', title: APP_NAME, message: s.badLink, noLink: true});
       return;
     }
     const {response} = await dialog.showMessageBox(this.window, {
       type: 'question',
-      title: app.getName(),
+      title: APP_NAME,
       message: s.confirmLink(new URL(link.origin).host),
       buttons: [s.connect, s.cancel],
       defaultId: 0,
@@ -387,7 +388,7 @@ class T3View {
         label: s.menuMcp,
         click: () => {
           clipboard.writeText(getMcpConfig());
-          dialog.showMessageBox(this.window, {type: 'info', title: app.getName(), message: s.mcpCopied, noLink: true});
+          dialog.showMessageBox(this.window, {type: 'info', title: APP_NAME, message: s.mcpCopied, noLink: true});
         }
       },
       {label: s.menuBrowser, click: () => openExternal(currentOrigin() + (state.path || '/'))}

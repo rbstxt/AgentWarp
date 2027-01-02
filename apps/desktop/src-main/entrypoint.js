@@ -4,10 +4,11 @@
 
 const {app, dialog} = require('electron');
 
-const APP_NAME = 'AgentWarp';
+const APP_NAME = 'AgentWarp Desktop';
 const stringifyError = (error) => (error && error.stack) ? error.stack : error;
 
 // AgentWarp keeps its own settings, addons and projects, separate from an installed TurboWarp.
+// This name stays as it is: the key that protects saved sign-ins can depend on it.
 app.setName('AgentWarp');
 // AGENTWARP_USER_DATA: a separate profile (tests, or a second copy next to the one in use).
 app.setPath('userData', process.env.AGENTWARP_USER_DATA || require('path').join(app.getPath('appData'), 'agentwarp-desktop'));

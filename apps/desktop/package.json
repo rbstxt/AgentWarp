@@ -160,7 +160,7 @@
       "artifactName": "${productName}-${os}-${arch}-${version}.${ext}",
       "icon": "./build/",
       "synopsis": "TurboWarp with T3 Code inside.",
-      "description": "AgentWarp is TurboWarp (a Scratch mod) with T3 Code inside: its agents edit the project you have open.",
+      "description": "AgentWarp Desktop is TurboWarp (a Scratch mod) with T3 Code inside: its agents edit the project you have open.",
       "category": "Development",
       "desktop": {
         "entry": {

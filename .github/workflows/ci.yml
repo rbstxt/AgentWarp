@@ -223,7 +223,7 @@ jobs:
       - run: >
           gh release create "$GITHUB_REF_NAME" artifacts/*
           --repo "$GITHUB_REPOSITORY"
-          --title "AgentWarp ${GITHUB_REF_NAME#agentwarp-}"
+          --title "AgentWarp Desktop ${GITHUB_REF_NAME#agentwarp-}"
           --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

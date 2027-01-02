@@ -1,4 +1,4 @@
-# AgentWarp (desktop app)
+# AgentWarp Desktop
 
 TurboWarp Desktop with the real T3 Code under the stage, and live editing for T3's agents.
 How to use it: [the main README](../../README.md).
@@ -8,7 +8,7 @@ How to use it: [the main README](../../README.md).
 | Part | Source | Licence |
 |---|---|---|
 | App shell | [TurboWarp/desktop](https://github.com/TurboWarp/desktop) `e13c06d5196411228a4de9a139c44a6685f416b2` (its README: [README.turbowarp.md](README.turbowarp.md)) | GPL-3.0 |
-| Changes for AgentWarp's own profile, branding and packaging | [rbstxt/AgentWarp-Desktop](https://github.com/rbstxt/AgentWarp-Desktop) `f12fb1bd913694ef63e285a7dcb743fca696d72a` | GPL-3.0 |
+| Changes for AgentWarp's own profile, branding and packaging (the first AgentWarp Desktop, now archived) | [rbstxt/AgentWarp-Desktop](https://github.com/rbstxt/AgentWarp-Desktop) `f12fb1bd913694ef63e285a7dcb743fca696d72a` | GPL-3.0 |
 | Editor | [TurboTurboWarp/scratch-gui](https://github.com/TurboTurboWarp/scratch-gui) `6a18c191e518a0d4e042ffd635a9c7ad58bbe74c`: TurboWarp's editor. The app leaves out its ttw engine | GPL-3.0 |
 | VM | [TurboWarp/scratch-vm](https://github.com/TurboWarp/scratch-vm/tree/slop-wasm-proof-of-viability-will-not-be-merged-anytime-soon) `9fde7fe6c8f9e0e387dd0507658bd61139e501ee`: the experimental branch that turns scripts into WebAssembly | MPL-2.0 |
 | Renderer | [TurboWarp/scratch-render](https://github.com/TurboWarp/scratch-render/tree/slop-wasm-proof-of-viability-will-not-be-merged-anytime-soon) `4d6a435778b4ee627d88dd5b64acfbc810e6c1b7`: the branch that belongs to that VM | MPL-2.0 |
