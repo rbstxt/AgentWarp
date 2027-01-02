@@ -11,7 +11,7 @@ agents read and change blocks and costumes while the project stays open, next to
 
 ## 日本語
 
-AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/pingdotgg/t3code) をそのまま使えるデスクトップアプリです。
+AgentWarp Desktop は、TurboWarp のエディタの中で [T3 Code](https://github.com/pingdotgg/t3code) をそのまま使えるデスクトップアプリです。
 
 - **コード欄は狭くなりません**：ステージの下（スプライト情報・一覧・背景）を「スプライト / T3」のタブで切り替えます。
   切り替えても、T3 の会話・書きかけの文章・進行中の作業はそのまま残ります。
@@ -36,7 +36,7 @@ AgentWarp は、TurboWarp のエディタの中で [T3 Code](https://github.com/
 ### 使い始める
 
 1. [T3 Code](https://github.com/pingdotgg/t3code) を入れて起動しておきます。
-2. [Releases](https://github.com/rbstxt/AgentWarp/releases) から AgentWarp を入れます。macOS（Apple シリコン）、
+2. [Releases](https://github.com/rbstxt/AgentWarp/releases) から AgentWarp Desktop を入れます。macOS（Apple シリコン）、
    Windows（x64）、Linux（x64）版があります。
    署名と公証はまだありません。macOS は初回だけ「システム設定 > プライバシーとセキュリティ」から開く許可が必要です。
    Windows で SmartScreen が出たら「詳細情報 > 実行」を選びます。
@@ -92,7 +92,7 @@ bin/agentwarp pack game/ -o game.sb3    # テキスト → sb3
 
 | 場所 | 中身 |
 |---|---|
-| `apps/desktop` | AgentWarp アプリ（GPL-3.0、[詳細](apps/desktop/README.md)） |
+| `apps/desktop` | AgentWarp Desktop（GPL-3.0、[詳細](apps/desktop/README.md)） |
 | `packages/live` | 開いているプロジェクトを編集する MCP サーバー |
 | `packages/core` | IR、展開・パック（往復変換）、配置、lint、検証、ブロック一覧 |
 | `formats/ts`, `formats/scratchblocks`, `formats/sbpy` | テキスト形式（パーサとプリンタ） |
@@ -105,7 +105,7 @@ bin/agentwarp pack game/ -o game.sb3    # テキスト → sb3
 
 ## English
 
-AgentWarp is a desktop app: TurboWarp's editor with [T3 Code](https://github.com/pingdotgg/t3code) in it.
+AgentWarp Desktop is TurboWarp's editor with [T3 Code](https://github.com/pingdotgg/t3code) in it.
 
 - **The code area keeps its width.** The space under the stage (sprite info, sprite list, backdrops) switches
   between "Sprites" and "T3". Threads, unsent drafts and running tasks stay when you switch.
@@ -135,7 +135,7 @@ AgentWarp is a desktop app: TurboWarp's editor with [T3 Code](https://github.com
 ### Getting started
 
 1. Install [T3 Code](https://github.com/pingdotgg/t3code) and start it.
-2. Install AgentWarp from [Releases](https://github.com/rbstxt/AgentWarp/releases), for macOS (Apple silicon),
+2. Install AgentWarp Desktop from [Releases](https://github.com/rbstxt/AgentWarp/releases), for macOS (Apple silicon),
    Windows (x64) or Linux (x64). The app
    is not signed or notarized: on macOS, allow it once in System Settings > Privacy & Security; if Windows
    SmartScreen warns, choose More info > Run anyway.
